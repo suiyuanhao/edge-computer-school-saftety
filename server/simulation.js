@@ -1,5 +1,9 @@
 import seedrandom from 'seedrandom';
 import { Vehicle, Path, FollowPathBehavior, OnPathBehavior, SeparationBehavior, Vector3 } from 'yuka';
+import { personRadius, vehicleBounds, boxesOverlap, sweepBox, sweepCircle } from '../shared/geometry.js';
+
+const JUNCTION = { x: 22.5, z: 4.2, hx: 6, hz: 7.3 };
+const GAP = 0.2;
 
 export const TEMPLATES = {
   normal: { name: '常态', warning: 5, emergency: 2.5, crowd: 8, cooldown: 5 },
@@ -59,9 +63,10 @@ export class Simulation {
     this.config = { ...DEFAULT_CONFIG, seed };
     this.rng = seedrandom(String(seed));
     this.time = 0; this.seq = 0; this.people = []; this.cars = []; this.events = []; this.history = []; this.lastHistory = null;
+    this.junctionAxis = null; this.junctionUntil = 0;
     this.devices = DEVICE_INFO.map(d => ({ ...d, online: true, camera: true, level: 0,
       ttc: null, people: 0, cars: 0, minDistance: null, activeVersion: 'P1', desiredVersion: 'P1',
-      seenGeneration: 1, generation: 1, roiVersion: 1, modelVersion: 'KIN-1',
+      seenGeneration: 1, generation: 1, roiVersion: 1, modelVersion: 'KIN-2',
       policy: { ...TEMPLATES.normal }, policyName: '常态', queue: 0, uploaded: 0,
       updateState: 'active', lastUpload: 0, lastVoice: -100, lastPair: null, suppressed: 0,
       alarms: 0, warningEvents: 0, nearMiss: 0, previous: null, expiresAt: Infinity,
@@ -78,7 +83,16 @@ export class Simulation {
     this.onEvent(event);
     return event;
   }
-  makePerson(index = 0, forced = null) {
+  personSpace(p) {
+    return this.people.every(other => Math.hypot(p.x - other.x, p.z - other.z) >= personRadius(p) + personRadius(other) + 0.08)
+      && this.cars.every(c => !boxesOverlap({ ...p, hx: personRadius(p), hz: personRadius(p) }, vehicleBounds(c), GAP));
+  }
+  carSpace(c, exclude = null) {
+    const box = vehicleBounds(c);
+    return this.cars.every(other => other === exclude || !boxesOverlap(box, vehicleBounds(other), 0.65))
+      && this.people.every(p => !boxesOverlap({ ...p, hx: personRadius(p), hz: personRadius(p) }, box, GAP));
+  }
+  makePerson(index = 0, forced = null, attempt = 0) {
     let route;
     const x = -10 + this.random(-1.6, 1.6);
     const choice = this.rng();
@@ -86,7 +100,11 @@ export class Simulation {
     else if (choice < 0.77) route = [[x, 19], [x, 10.5], [x, -4], [x, -11]];
     else if (choice < 0.9) route = [[13, -7], [18, -7], [29, -7], [36, -7]];
     else route = [[13, 19 + this.random(-1, 1)], [20, 19], [28, 19], [35, 19]];
-    if (forced) route = forced;
+    if (forced) {
+      route = forced.map(point => [...point]);
+      const dx = route[1][0] - route[0][0], dz = route[1][1] - route[0][1], length = Math.hypot(dx, dz) || 1;
+      route[0][0] -= dx / length * attempt * 0.9; route[0][1] -= dz / length * attempt * 0.9;
+    }
     const path = new Path(); route.forEach(([px, pz]) => path.add(new Vector3(px, 0, pz)));
     const body = new Vehicle(); body.maxSpeed = this.random(0.9, 1.65); body.maxForce = 2.8;
     const first = route[0], last = route.at(-1);
@@ -98,18 +116,19 @@ export class Simulation {
     body.steering.add(separation);
     body.steering.add(new FollowPathBehavior(path, 0.9));
     body.steering.add(new OnPathBehavior(path));
-    const id = `P${++this.seq}`;
-    const person = { id, body, path, route, end: last, color: Math.floor(this.rng() * 8), height: this.random(0.9, 1.1),
+    const person = { body, path, route, end: last, color: Math.floor(this.rng() * 8), height: this.random(0.9, 1.1),
       umbrella: this.rng() < this.config.rain / 100, x: body.position.x, z: body.position.z,
       vx: 0, vz: 0, angle: 0, phase: this.random(0, 6.28), backpack: this.rng() > 0.35 };
+    if (!this.personSpace(person)) return attempt < 160 ? this.makePerson(index, forced, attempt + 1) : null;
+    person.id = `P${++this.seq}`;
     this.people.push(person); return person;
   }
-  makeCar(forced = null) {
+  makeCar(forced = null, attempt = 0) {
     const vertical = this.rng() < 0.28;
     const direction = this.rng() < 0.5 ? 1 : -1;
     const bike = this.rng() < 0.3;
     const riskRank = this.rng() * 100;
-    const car = { id: `V${++this.seq}`, kind: bike ? 'bike' : this.rng() < 0.13 ? 'bus' : 'car',
+    const car = { kind: bike ? 'bike' : this.rng() < 0.13 ? 'bus' : 'car',
       x: vertical ? (direction > 0 ? 24.5 : 20.5) : this.random(-44, 44),
       z: vertical ? this.random(-32, 32) : (direction > 0 ? 2.1 : 6.4),
       axis: vertical ? 'z' : 'x', direction, speed: this.config.speed / 3.6 * this.random(0.7, 1.15),
@@ -117,12 +136,17 @@ export class Simulation {
       angle: vertical ? (direction > 0 ? 0 : Math.PI) : (direction > 0 ? Math.PI / 2 : -Math.PI / 2),
       color: Math.floor(this.rng() * 7), riskRank, reckless: riskRank > this.config.compliance,
       brake: false, injected: false, ...forced };
+    if (forced && attempt) car[car.axis] -= car.direction * attempt * 1.2;
+    if (!this.carSpace(car) || (!forced && boxesOverlap(vehicleBounds(car), JUNCTION))) {
+      return attempt < 160 ? this.makeCar(forced, attempt + 1) : null;
+    }
+    car.id = `V${++this.seq}`;
     this.cars.push(car); return car;
   }
   fillPopulation() {
-    while (this.people.length < this.config.population) this.makePerson();
+    while (this.people.length < this.config.population) { if (!this.makePerson()) break; }
     if (this.people.length > this.config.population) this.people.splice(this.config.population);
-    while (this.cars.length < this.config.vehicles) this.makeCar();
+    while (this.cars.length < this.config.vehicles) { if (!this.makeCar()) break; }
     if (this.cars.length > this.config.vehicles) this.cars.splice(this.config.vehicles);
   }
   configure(patch) {
@@ -136,6 +160,7 @@ export class Simulation {
     if ('rain' in patch) this.people.forEach(p => { p.umbrella = this.rng() < this.config.rain / 100; });
     if ('compliance' in patch) this.cars.forEach(c => { if (!c.injected) c.reckless = c.riskRank > this.config.compliance; });
     this.fillPopulation();
+    this.devices.forEach(d => this.assess(d, 0));
   }
   preset(name) {
     const presets = {
@@ -149,13 +174,14 @@ export class Simulation {
   inject(deviceId = 'E01') {
     const d = this.devices.find(x => x.id === deviceId) || this.devices[0];
     if (d.id === 'E03') {
-      const p = this.makePerson(0, [[17, 19], [28, 19], [36, 19]]); p.body.maxSpeed = 1.5; p.body.velocity.set(1.5, 0, 0);
-      this.makeCar({ x: 24.5, z: 2, axis: 'z', direction: 1, speed: 5.5, kind: 'bike', reckless: true, injected: true, angle: 0 });
+      const p = this.makePerson(0, [[19.8, 19], [28, 19], [36, 19]]);
+      if (p) { p.body.maxSpeed = 1.5; p.body.velocity.set(1.5, 0, 0); }
+      this.makeCar({ x: 24.5, z: 2, axis: 'z', direction: 1, speed: 5.5, factor: 5.5 / (this.config.speed / 3.6 * 0.8), kind: 'bike', reckless: true, injected: true, angle: 0 });
     } else {
       const px = d.id === 'E01' ? -10 : 20;
       const person = this.makePerson(0, [[px, -2.5], [px, 10], [px, 18]]);
-      person.body.velocity.set(0, 0, 1.4); person.body.maxSpeed = 1.4;
-      this.makeCar({ x: px - 20, z: 2.1, axis: 'x', direction: 1, speed: 6.3, reckless: true, injected: true, kind: 'car', angle: Math.PI / 2 });
+      if (person) { person.body.velocity.set(0, 0, 1.4); person.body.maxSpeed = 1.4; }
+      this.makeCar({ x: px - 20, z: 2.1, axis: 'x', direction: 1, speed: 6.3, factor: 6.3 / (this.config.speed / 3.6), reckless: true, injected: true, kind: 'car', angle: Math.PI / 2 });
     }
     this.config.population = this.people.length; this.config.vehicles = this.cars.length;
     this.addEvent('test', '注入人车交会', '不礼让来车 · 固定冲突路线', d.id);
@@ -183,40 +209,132 @@ export class Simulation {
   step(dt) {
     if (this.config.paused) return;
     dt = Math.min(dt, 0.08) * this.config.timeScale;
+    if (!(dt > 0)) return;
+    const steps = Math.ceil(dt / 0.025);
+    for (let i = 0; i < steps; i++) this.advance(dt / steps);
+    this.fillPopulation();
+  }
+  junctionGap(c) {
+    const box = vehicleBounds(c), half = c.axis === 'x' ? box.hx : box.hz;
+    const edge = JUNCTION[c.axis] - c.direction * (c.axis === 'x' ? JUNCTION.hx : JUNCTION.hz);
+    return (edge - c[c.axis]) * c.direction - half;
+  }
+  updateJunction() {
+    const inside = this.cars.filter(c => boxesOverlap(vehicleBounds(c), JUNCTION));
+    if (inside.length) { this.junctionAxis = inside[0].axis; return; }
+    const approaching = this.cars.filter(c => { const gap = this.junctionGap(c); return gap >= 0 && gap < 14 + c.speed * c.speed / 10; });
+    if (this.time < this.junctionUntil && approaching.some(c => c.axis === this.junctionAxis)) return;
+    const waiting = approaching.filter(c => c.axis !== this.junctionAxis);
+    const next = (waiting.length ? waiting : approaching).sort((a, b) => this.junctionGap(a) / Math.max(a.speed, 1) - this.junctionGap(b) / Math.max(b.speed, 1))[0];
+    this.junctionAxis = next?.axis || null; this.junctionUntil = this.time + 8;
+  }
+  movePerson(p, dx, dz, dt) {
+    const move = (mx, mz) => {
+      let fraction = 1, blocker = null;
+      for (const c of this.cars) {
+        const box = vehicleBounds(c), r = personRadius(p) + GAP;
+        const t = sweepBox(p, mx, mz, { ...box, hx: box.hx + r, hz: box.hz + r });
+        if (t < fraction) { fraction = t; blocker = c; }
+      }
+      for (const other of this.people) {
+        if (other === p) continue;
+        const t = sweepCircle(p, mx, mz, other, personRadius(p) + personRadius(other) + 0.04);
+        if (t < fraction) { fraction = t; blocker = other; }
+      }
+      p.x += mx * fraction; p.z += mz * fraction;
+      return { fraction, blocker };
+    };
+    const { fraction, blocker } = move(dx, dz);
+    if (fraction < 1 && Math.hypot(dx, dz) > 1e-6) {
+      // Walk around a stopped body; never push either participant through it.
+      const sidestep = p.body.maxSpeed * 0.65 * dt;
+      if (blocker?.kind) {
+        if (blocker.axis === 'x') move(Math.sign(p.x - blocker.x || 1) * sidestep, 0);
+        else move(0, Math.sign(p.z - blocker.z || 1) * sidestep);
+      } else {
+        const length = Math.hypot(dx, dz);
+        move(dz / length * sidestep, -dx / length * sidestep);
+      }
+      move(dx * (1 - fraction), dz * (1 - fraction));
+    }
+  }
+  advance(dt) {
     this.time += dt;
+    this.updateJunction();
     for (const person of this.people) {
-      person.body.neighbors = this.people.filter(other => other !== person && (other.x - person.x) ** 2 + (other.z - person.z) ** 2 < 0.85 ** 2).map(other => other.body);
+      person.body.neighbors = this.people.filter(other => other !== person && (other.x - person.x) ** 2 + (other.z - person.z) ** 2 < 1.5 ** 2).map(other => other.body);
     }
     for (let i = this.people.length - 1; i >= 0; i--) {
       const p = this.people[i]; const prevX = p.x, prevZ = p.z;
       p.body.update(dt);
-      p.x = p.body.position.x; p.z = p.body.position.z;
+      this.movePerson(p, p.body.position.x - prevX, p.body.position.z - prevZ, dt);
+      p.body.position.set(p.x, 0, p.z);
       p.vx = (p.x - prevX) / dt; p.vz = (p.z - prevZ) / dt;
+      p.body.velocity.set(p.vx, 0, p.vz);
       if (Math.hypot(p.vx, p.vz) > 0.1) p.angle = Math.atan2(p.vx, p.vz);
       p.phase += Math.hypot(p.vx, p.vz) * dt * 6;
-      if (Math.hypot(p.x - p.end[0], p.z - p.end[1]) < 1.2) { this.people.splice(i, 1); this.makePerson(); }
+      if (Math.hypot(p.x - p.end[0], p.z - p.end[1]) < 1.2) this.people.splice(i, 1);
     }
     for (const c of this.cars) {
       let desired = this.config.speed / 3.6 * c.factor * (c.kind === 'bus' ? 0.78 : c.kind === 'bike' ? 0.8 : 1);
-      c.brake = false;
+      const box = vehicleBounds(c), half = c.axis === 'x' ? box.hx : box.hz, sideHalf = c.axis === 'x' ? box.hz : box.hx;
+      c.brake = false; c.safetyStop = false; c.stopReason = '';
       if (!c.reckless) {
         const near = this.people.some(p => {
           const along = (c.axis === 'x' ? p.x - c.x : p.z - c.z) * c.direction;
           const side = Math.abs(c.axis === 'x' ? p.z - c.z : p.x - c.x);
-          return along > 0 && along < 4 + c.speed * (this.config.rain > 50 ? 2.4 : 1.7) && side < 2.2;
+          const sideVelocity = c.axis === 'x' ? p.vz : p.vx;
+          const predictedSide = Math.abs((c.axis === 'x' ? p.z - c.z : p.x - c.x) + sideVelocity * Math.min(2, (along - half) / Math.max(c.speed, 1)));
+          return along > -half - personRadius(p) && along < half + 2 + c.speed * c.speed / (this.config.rain > 50 ? 6 : 10) + c.speed * 0.8
+            && (side < sideHalf + personRadius(p) + 0.7 || predictedSide < sideHalf + personRadius(p) + 0.3);
         });
-        if (near) { desired = 0.5; c.brake = true; }
+        if (near) { desired = 0; c.brake = true; c.stopReason = '礼让行人'; }
+      }
+      const junctionGap = this.junctionGap(c);
+      if (junctionGap >= 0 && (c.axis !== this.junctionAxis || this.time >= this.junctionUntil)) {
+        desired = Math.min(desired, Math.sqrt(10 * Math.max(0, junctionGap - 0.5)));
+        if (desired < c.speed || junctionGap < 1) { c.brake = true; c.stopReason ||= '路口让行'; }
       }
       for (const other of this.cars) {
         if (other === c || other.axis !== c.axis || other.direction !== c.direction) continue;
         const gap = ((c.axis === 'x' ? other.x - c.x : other.z - c.z)) * c.direction;
-        if (gap > 0 && gap < 4.5 + c.speed * 1.1) { desired = Math.min(desired, Math.max(0, other.speed - 1)); c.brake = true; }
+        const otherBox = vehicleBounds(other), clearance = gap - half - (c.axis === 'x' ? otherBox.hx : otherBox.hz);
+        if (gap > 0 && clearance < 1 + c.speed * 1.1) {
+          desired = Math.min(desired, Math.sqrt(10 * Math.max(0, clearance - 0.8)), other.speed);
+          c.brake = true; c.stopReason ||= '前车排队';
+        }
       }
       c.speed += Math.max(-5 * dt, Math.min(2.1 * dt, desired - c.speed));
+      let fraction = 1, blocker = null;
+      const dx = c.axis === 'x' ? c.speed * c.direction * dt : 0, dz = c.axis === 'z' ? c.speed * c.direction * dt : 0;
+      for (const p of this.people) {
+        const r = personRadius(p) + GAP;
+        const t = sweepBox(c, dx, dz, { x: p.x, z: p.z, hx: box.hx + r, hz: box.hz + r });
+        if (t < fraction) { fraction = t; blocker = p; }
+      }
+      for (const other of this.cars) {
+        if (other === c) continue;
+        const b = vehicleBounds(other);
+        const t = sweepBox(c, dx, dz, { ...b, hx: b.hx + box.hx + GAP, hz: b.hz + box.hz + GAP });
+        if (t < fraction) { fraction = t; blocker = other; }
+      }
+      if (junctionGap >= 0 && (c.axis !== this.junctionAxis || this.time >= this.junctionUntil) && c.speed * dt > Math.max(0, junctionGap - 0.3)) {
+        fraction = Math.min(fraction, Math.max(0, junctionGap - 0.3) / Math.max(c.speed * dt, 1e-12));
+      }
+      c.x += dx * fraction; c.z += dz * fraction;
+      if (fraction < 1) {
+        c.speed = 0; c.brake = true;
+        c.safetyStop = !!blocker && !blocker.kind;
+        c.stopReason = c.safetyStop ? '安全停车' : c.stopReason || '保持车距';
+        if (c.safetyStop) { c.blockedBy = blocker.id; c.safetyUntil = this.time + 1; }
+      }
       c.vx = c.axis === 'x' ? c.speed * c.direction : 0; c.vz = c.axis === 'z' ? c.speed * c.direction : 0;
-      c.x += c.vx * dt; c.z += c.vz * dt;
-      if (Math.abs(c.x) > 48) c.x = -Math.sign(c.x) * 47;
-      if (Math.abs(c.z) > 36) c.z = -Math.sign(c.z) * 35;
+      const boundary = (c.axis === 'x' ? 53 : 41.5) + half;
+      if (c[c.axis] * c.direction > boundary) {
+        const candidate = { ...c, [c.axis]: -boundary * c.direction };
+        if (this.carSpace(candidate, c)) Object.assign(c, candidate);
+        else { c.speed = c.vx = c.vz = 0; c.brake = true; c.stopReason = '等待入场'; }
+      }
     }
     for (const d of this.devices) this.assess(d, dt);
     if (!this.lastHistory || this.time - this.lastHistory > 1) {
@@ -230,7 +348,7 @@ export class Simulation {
       d.policy = { ...TEMPLATES.normal }; d.policyName = '本地默认'; d.activeVersion = 'DEFAULT'; d.expiresAt = Infinity;
       this.addEvent('policy', '策略到期，恢复本地默认', '', d.id);
     }
-    if (!d.camera) { d.level = -1; d.ttc = null; d.people = 0; d.cars = 0; return; }
+    if (!d.camera) { d.level = -1; d.ttc = null; d.people = 0; d.cars = 0; d.riskPair = null; d.protectiveStop = false; return; }
     const inside = a => Math.hypot(a.x - d.x, a.z - d.z) < d.radius + (a.kind ? 5 : 0);
     const people = this.people.filter(inside);
     const candidates = this.cars.filter(inside);
@@ -248,28 +366,33 @@ export class Simulation {
     const warning = Math.max(d.policy.warning, env.warning), emergency = Math.max(d.policy.emergency, env.emergency);
     d.effective = { warning, emergency, crowd: d.policy.crowd, cooldown: d.policy.cooldown };
     d.mode = this.config.rain > 50 ? '雨天保护' : peak ? '高峰保护' : d.policyName;
-    let ttc = Infinity, pair = null, minDistance = Infinity;
+    let ttc = Infinity, pair = null, protectivePair = null, minDistance = Infinity;
     for (const person of people) for (const car of cars) {
       const r = car.kind === 'bus' ? 2.1 : car.kind === 'bike' ? 1.1 : 1.6;
       const t = collisionTime(person, car, r);
+      if (car.blockedBy === person.id && car.safetyUntil > this.time) protectivePair = `${person.id}/${car.id}`;
       minDistance = Math.min(minDistance, Math.hypot(person.x - car.x, person.z - car.z));
       if (t < ttc) { ttc = t; pair = `${person.id}/${car.id}`; }
     }
     d.ttc = Number.isFinite(ttc) ? Math.round(ttc * 100) / 100 : null;
     d.minDistance = Number.isFinite(minDistance) ? minDistance : null;
-    const level = ttc <= emergency ? 2 : ttc <= warning ? 1 : 0;
+    d.protectiveStop = !!protectivePair;
+    pair = protectivePair || pair;
+    const level = protectivePair ? 2 : ttc <= emergency ? 2 : ttc <= warning ? 1 : 0;
     if (level > 0 && (level > d.level || pair !== d.lastPair)) {
       const canVoice = this.time - d.lastVoice >= d.policy.cooldown || level > d.level || (level === 2 && pair !== d.lastPair);
       if (canVoice) { d.lastVoice = this.time; d.alarms++; }
       else d.suppressed++;
       d.warningEvents++;
-      this.addEvent(level === 2 ? 'danger' : 'warning', level === 2 ? '紧急避让' : '注意来车', `TTC ${d.ttc}s · ${d.activeVersion}${canVoice ? '' : ' · 同级语音冷却'}`, d.id);
+      const detail = protectivePair ? '已触发保护停车，保持实体间距' : `TTC ${d.ttc}s`;
+      this.addEvent(level === 2 ? 'danger' : 'warning', level === 2 ? '紧急避让' : '注意来车', `${detail} · ${d.activeVersion}${canVoice ? '' : ' · 同级语音冷却'}`, d.id);
     }
     if (level < d.level && d.level > 0) {
       if (!d.downSince) d.downSince = this.time;
       if (this.time - d.downSince > 1) d.level = level;
     } else { d.level = level; d.downSince = null; }
     d.lastPair = pair;
+    d.riskPair = pair ? { personId: pair.split('/')[0], carId: pair.split('/')[1] } : d.level > 0 ? d.riskPair : null;
     d.aggregate.frames++;
     if (Number.isFinite(ttc)) { d.aggregate.ttc += ttc; d.aggregate.samples++; }
     if (!d.history.length || this.time - d.history.at(-1).time > 0.5) {
@@ -280,7 +403,7 @@ export class Simulation {
     return {
       time: this.time, config: this.config,
       people: this.people.map(({ id, x, z, vx, vz, angle, color, height, umbrella, phase, backpack }) => ({ id, x, z, vx, vz, angle, color, height, umbrella, phase, backpack })),
-      cars: this.cars.map(({ id, kind, x, z, angle, speed, color, brake, reckless, injected }) => ({ id, kind, x, z, angle, speed, color, brake, reckless, injected })),
+      cars: this.cars.map(({ id, kind, x, z, angle, speed, color, brake, reckless, injected, stopReason, safetyStop }) => ({ id, kind, x, z, angle, speed, color, brake, reckless, injected, stopReason, safetyStop })),
       devices: this.devices.map(d => ({ ...d, currentPeople: undefined, currentCars: undefined, previous: undefined })),
       events: this.events.slice(0, 80), history: this.history,
     };

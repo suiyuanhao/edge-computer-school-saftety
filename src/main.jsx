@@ -95,6 +95,8 @@ function App() {
   const select = id => { setSelected(id); };
   const minTtc = devices.reduce((n, d) => d.ttc === null ? n : Math.min(n, d.ttc), Infinity);
   const alerts = devices.filter(d => d.level > 0).length;
+  const activeAlert = [...devices].filter(d => d.level > 0).sort((a, b) => b.level - a.level || (a.ttc ?? Infinity) - (b.ttc ?? Infinity))[0];
+  const stoppedCars = state?.cars.filter(c => c.brake && c.speed < 0.15).length || 0;
   const events = state?.events || [];
   const visibleEvents = events.filter(e => logFilter === 'all' || e.type === logFilter);
   const canApply = Number(draft.warning) > Number(draft.emergency) && draft.warning >= 4 && draft.warning <= 7 && draft.emergency >= 2 && draft.emergency <= 4 && draft.crowd >= 3 && draft.crowd <= 20 && draft.cooldown >= 1 && draft.cooldown <= 10;
@@ -165,6 +167,8 @@ function App() {
         <div className="viewport">
           <Scene state={state} selected={selected} onSelect={select} view={view} sceneRef={sceneRef} />
           <div className="scene-caption"><span className="tag scene-live"><i />{config.paused ? '已暂停' : '实时仿真'}</span><div><h1>综合教学楼路口</h1><span>明理路 × 知行路</span></div></div>
+          {activeAlert && <div className={`scene-alert severity-${activeAlert.level}`} role="status"><TriangleAlert size={21} /><div><strong>{activeAlert.id} · {activeAlert.protectiveStop ? '保护停车' : LEVEL[activeAlert.level]}</strong><span>{activeAlert.name}{activeAlert.protectiveStop ? ' · 已阻止接触' : activeAlert.ttc !== null ? ` · TTC ${activeAlert.ttc.toFixed(1)} 秒` : ''}</span></div></div>}
+          {stoppedCars > 0 && <div className="stop-summary"><CheckCircle2 size={13} />{stoppedCars} 辆车已停稳</div>}
           <div className="view-tools"><IconButton icon={Map} label="路口全景" active={view === 'overview'} onClick={() => setView('overview')} /><IconButton icon={Layers3} label="俯视视角" active={view === 'top'} onClick={() => setView('top')} /><IconButton icon={Eye} label="行人视角" active={view === 'street'} onClick={() => setView('street')} /><span /><IconButton icon={Focus} label="聚焦所选边缘设备" onClick={() => setView(selected)} /><IconButton icon={Camera} label="场景快照" onClick={downloadCapture} /></div>
           {!state && <div className="loading-scene"><LoaderCircle size={25} className="spin" /><span>连接仿真引擎</span></div>}
           <div className="scene-legend"><span><i style={{ background: '#279e8d' }} />出口 E01</span><span><i style={{ background: '#4586d4' }} />交汇 E02</span><span><i style={{ background: '#b88a42' }} />转角 E03</span></div>

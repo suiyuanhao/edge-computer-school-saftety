@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { VEHICLE_SIZE } from '../shared/geometry.js';
 
 const palette = ['#245b75', '#e6b34d', '#da746c', '#4b8b79', '#c6cbd1', '#785e86', '#31434a', '#e4e9e1'];
 const paint = ['#edece6', '#4e739a', '#a8b8b2', '#d0b877', '#a95f59', '#57666d', '#f2f3f2'];
@@ -20,12 +21,12 @@ function sphere(parent, r, x, y, z, color, scale = [1, 1, 1]) {
 function cylinder(parent, radius, height, x, y, z, color) {
   const mesh = new THREE.Mesh(geo.cylinder, mat(color)); mesh.scale.set(radius, height, radius); mesh.position.set(x, y, z); mesh.castShadow = true; parent.add(mesh); return mesh;
 }
-function textTexture(text, fg = '#264248', bg = null, size = 72) {
-  const canvas = document.createElement('canvas'); canvas.width = 1024; canvas.height = 256;
-  const ctx = canvas.getContext('2d'); ctx.clearRect(0, 0, 1024, 256);
-  if (bg) { ctx.fillStyle = bg; ctx.fillRect(0, 0, 1024, 256); }
+function textTexture(text, fg = '#264248', bg = null, size = 72, height = 256) {
+  const canvas = document.createElement('canvas'); canvas.width = 1024; canvas.height = height;
+  const ctx = canvas.getContext('2d'); ctx.clearRect(0, 0, 1024, height);
+  if (bg) { ctx.fillStyle = bg; ctx.fillRect(0, 0, 1024, height); }
   ctx.fillStyle = fg; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-  ctx.font = `600 ${size}px "Microsoft YaHei", sans-serif`; ctx.fillText(text, 512, 128);
+  ctx.font = `600 ${size}px "Microsoft YaHei", sans-serif`; ctx.fillText(text, 512, height / 2);
   const texture = new THREE.CanvasTexture(canvas); texture.colorSpace = THREE.SRGBColorSpace; return texture;
 }
 function sign(parent, text, w, h, x, y, z, fg = '#264248', bg = null, size = 72) {
@@ -48,6 +49,9 @@ function personModel(data) {
   const group = new THREE.Group(); const shirt = palette[data.color % palette.length];
   const pants = data.color % 3 === 0 ? '#34424e' : '#5c686c';
   box(group, 0.43, 0.58, 0.26, 0, 1.08, 0, shirt);
+  sphere(group, 0.14, -0.2, 1.27, 0, shirt, [0.8, 1, 0.9]);
+  sphere(group, 0.14, 0.2, 1.27, 0, shirt, [0.8, 1, 0.9]);
+  cylinder(group, 0.065, 0.16, 0, 1.4, 0, '#d9b093');
   sphere(group, 0.16, 0, 1.54, 0, '#d9b093', [0.92, 1.08, 0.9]);
   sphere(group, 0.163, 0, 1.63, -0.02, '#2d3030', [1, 0.65, 1]);
   const leftLeg = new THREE.Group(), rightLeg = new THREE.Group(), leftArm = new THREE.Group(), rightArm = new THREE.Group();
@@ -57,27 +61,30 @@ function personModel(data) {
   leftArm.position.set(-0.29, 1.31, 0); rightArm.position.set(0.29, 1.31, 0);
   box(leftArm, 0.13, 0.4, 0.16, 0, -0.16, 0, shirt); box(rightArm, 0.13, 0.4, 0.16, 0, -0.16, 0, shirt);
   box(leftArm, 0.11, 0.2, 0.12, 0, -0.43, 0, '#d9b093'); box(rightArm, 0.11, 0.2, 0.12, 0, -0.43, 0, '#d9b093');
+  sphere(leftArm, 0.065, 0, -0.56, 0, '#d9b093'); sphere(rightArm, 0.065, 0, -0.56, 0, '#d9b093');
   group.add(leftLeg, rightLeg, leftArm, rightArm);
   if (data.backpack) box(group, 0.34, 0.43, 0.16, 0, 1.13, -0.2, data.color % 2 ? '#b6936a' : '#334e58');
   const umbrella = new THREE.Group();
   const canopy = new THREE.Mesh(new THREE.ConeGeometry(0.69, 0.23, 12), mat(shirt)); canopy.position.y = 2.12; umbrella.add(canopy);
   cylinder(umbrella, 0.017, 0.8, 0.16, 1.74, 0, '#cbd5d8'); group.add(umbrella); umbrella.visible = data.umbrella;
   group.scale.setScalar(data.height || 1);
-  group.userData = { leftLeg, rightLeg, leftArm, rightArm, umbrella };
+  const halo = groundHalo(0.65, 0.65); group.add(halo);
+  group.userData = { leftLeg, rightLeg, leftArm, rightArm, umbrella, halo };
   return group;
 }
 function carModel(data) {
   const g = new THREE.Group();
+  g.userData.wheels = [];
   if (data.kind === 'bike') {
     const rubber = mat('#2b3334'); const rims = new THREE.TorusGeometry(0.3, 0.045, 5, 16);
-    for (const z of [-0.62, 0.62]) { const wheel = new THREE.Mesh(rims, rubber); wheel.rotation.y = Math.PI / 2; wheel.position.set(0, 0.35, z); g.add(wheel); }
+    for (const z of [-0.62, 0.62]) { const wheel = new THREE.Mesh(rims, rubber); wheel.rotation.y = Math.PI / 2; wheel.position.set(0, 0.35, z); g.add(wheel); g.userData.wheels.push({ mesh: wheel, axis: 'z', radius: 0.3 }); }
     box(g, 0.14, 0.2, 1.03, 0, 0.61, 0, '#3e827a'); box(g, 0.48, 0.07, 0.12, 0, 1.05, 0.55, '#3d4546');
     box(g, 0.11, 0.55, 0.12, 0, 0.8, 0.54, '#3b4244'); box(g, 0.3, 0.12, 0.3, 0, 0.84, -0.18, '#2c3438');
     const rider = personModel({ color: data.color, height: 0.9, backpack: false, umbrella: false }); rider.position.y = 0.25;
     rider.userData.leftLeg.rotation.x = -0.65; rider.userData.rightLeg.rotation.x = -0.65; g.add(rider);
     box(g, 0.48, 0.4, 0.45, 0, 1.06, -0.7, '#e4b73c');
   } else {
-    const bus = data.kind === 'bus'; const length = bus ? 7.2 : 4.2, width = bus ? 2.25 : 1.85;
+    const bus = data.kind === 'bus'; const { length, width } = VEHICLE_SIZE[data.kind] || VEHICLE_SIZE.car;
     const color = bus ? '#71a99b' : paint[data.color % paint.length];
     box(g, width, bus ? 1.7 : 0.58, length, 0, bus ? 1.42 : 0.72, 0, color, { metalness: 0.2, roughness: 0.4 });
     box(g, width - 0.14, bus ? 0.7 : 0.62, bus ? length - 0.5 : 2.24, 0, bus ? 1.83 : 1.25, -0.2, '#395765', { metalness: 0.3, roughness: 0.18 });
@@ -86,6 +93,7 @@ function carModel(data) {
     const wheelGeo = new THREE.CylinderGeometry(bus ? 0.43 : 0.34, bus ? 0.43 : 0.34, 0.19, 12);
     for (const x of [-width / 2, width / 2]) for (const z of [-length * 0.32, length * 0.32]) {
       const wheel = new THREE.Mesh(wheelGeo, mat('#283034')); wheel.rotation.z = Math.PI / 2; wheel.position.set(x, 0.39, z); g.add(wheel);
+      g.userData.wheels.push({ mesh: wheel, axis: 'y', radius: bus ? 0.43 : 0.34 });
       const rim = new THREE.Mesh(new THREE.CylinderGeometry(0.17, 0.17, 0.205, 12), mat('#aab4b6', { metalness: 0.7 })); rim.rotation.z = Math.PI / 2; rim.position.copy(wheel.position); g.add(rim);
     }
     for (const x of [-width * 0.33, width * 0.33]) {
@@ -94,10 +102,23 @@ function carModel(data) {
     const brakeMat = new THREE.MeshStandardMaterial({ color: '#a13f3b', emissive: '#f53223', emissiveIntensity: 0 });
     for (const x of [-width * 0.34, width * 0.34]) box(g, 0.34, 0.15, 0.05, x, 0.76, -length / 2 - 0.02, brakeMat);
     g.userData.brakeMat = brakeMat;
+    box(g, width * 0.55, 0.07, 0.05, 0, bus ? 2.14 : 1.49, bus ? -length / 2 - 0.03 : -1.34, brakeMat);
+    for (const x of [-width / 2 - 0.06, width / 2 + 0.06]) box(g, 0.12, 0.16, 0.25, x, bus ? 1.6 : 1.17, length * 0.18, color);
+    for (const x of [-width / 2 - 0.005, width / 2 + 0.005]) for (const z of [-0.6, 0.5]) box(g, 0.025, 0.04, 0.2, x, bus ? 1.2 : 0.96, z, '#b8c7c8');
     box(g, 0.55, 0.16, 0.04, 0, 0.59, length / 2 + 0.035, '#6c858f');
   }
+  const size = VEHICLE_SIZE[data.kind] || VEHICLE_SIZE.car;
+  const halo = groundHalo(size.width / 2 + 0.45, size.length / 2 + 0.45); g.add(halo);
+  const statusLabel = sprite('礼让行人', '#156753'); statusLabel.position.set(0, data.kind === 'bus' ? 3.25 : 2.55, 0); statusLabel.scale.set(5.8, 0.9, 1); statusLabel.visible = false; g.add(statusLabel);
+  g.userData.halo = halo; g.userData.statusLabel = statusLabel;
   g.userData.kind = data.kind;
   return g;
+}
+
+function groundHalo(x, z) {
+  const halo = new THREE.Mesh(new THREE.RingGeometry(0.87, 1, 40), new THREE.MeshBasicMaterial({ color: '#ef493b', transparent: true, opacity: 0.9, depthWrite: false, toneMapped: false }));
+  halo.rotation.x = -Math.PI / 2; halo.position.y = 0.07; halo.scale.set(x, z, 1); halo.visible = false;
+  return halo;
 }
 
 function releaseEntity(group) {
@@ -109,6 +130,10 @@ function releaseEntity(group) {
     }
   });
   group.userData.brakeMat?.dispose();
+  group.traverse(object => {
+    if (object.isSprite) { object.material.map?.dispose(); object.material.dispose(); }
+    object.userData.halo?.material.dispose();
+  });
 }
 
 export class CampusScene {
@@ -232,8 +257,11 @@ export class CampusScene {
     const caption = sprite(data.id, data.color); caption.position.set(0, 7.3, 0); g.add(caption);
     const roiMat = new THREE.MeshBasicMaterial({ color: data.color, transparent: true, opacity: 0.055, depthWrite: false });
     const roi = new THREE.Mesh(new THREE.CircleGeometry(data.radius, 64), roiMat); roi.rotation.x = -Math.PI / 2; roi.position.set(data.x, 0.13, data.z);
-    const ring = new THREE.Mesh(new THREE.RingGeometry(data.radius - 0.06, data.radius, 64), new THREE.MeshBasicMaterial({ color: data.color, transparent: true, opacity: 0.38, depthWrite: false })); ring.rotation.x = -Math.PI / 2; ring.position.copy(roi.position);
-    this.world.add(g, roi, ring); this.devices.set(data.id, { group: g, led, lampMat, roi, ring, lastLevel: null, lastOnline: null });
+    const ring = new THREE.Mesh(new THREE.RingGeometry(data.radius - 0.18, data.radius, 64), new THREE.MeshBasicMaterial({ color: data.color, transparent: true, opacity: 0.65, depthWrite: false, toneMapped: false })); ring.rotation.x = -Math.PI / 2; ring.position.copy(roi.position);
+    const beacon = new THREE.PointLight('#42c997', 0, 10, 2); beacon.position.set(0, 5.3, 0); g.add(beacon);
+    const conflictLine = new THREE.Line(new THREE.BufferGeometry().setAttribute('position', new THREE.BufferAttribute(new Float32Array(6), 3)), new THREE.LineBasicMaterial({ color: '#f04438', transparent: true, opacity: 0.9, depthTest: false, toneMapped: false }));
+    conflictLine.visible = false; conflictLine.frustumCulled = false;
+    this.world.add(g, roi, ring, conflictLine); this.devices.set(data.id, { group: g, led, lampMat, roi, ring, beacon, conflictLine, lastLevel: null, lastOnline: null });
   }
   setView(view) {
     const views = { overview: [[55, 51, 70], [0, 0, -1]], street: [[-27, 8, 30], [-8, 2, -3]], top: [[0, 100, 0.2], [0, 0, 0]],
@@ -243,11 +271,17 @@ export class CampusScene {
   }
   update(state) {
     this.state = state; const ids = new Set(state.people.map(p => p.id));
+    const risk = new Map();
+    for (const d of state.devices) if (d.level > 0 && d.riskPair) {
+      for (const id of [d.riskPair.personId, d.riskPair.carId]) risk.set(id, Math.max(risk.get(id) || 0, d.level));
+    }
     for (const [id, mesh] of this.personMeshes) if (!ids.has(id)) { this.scene.remove(mesh); releaseEntity(mesh); this.personMeshes.delete(id); }
     for (const p of state.people) {
       let mesh = this.personMeshes.get(p.id);
       if (!mesh) { mesh = personModel(p); mesh.position.set(p.x, 0.15, p.z); this.scene.add(mesh); this.personMeshes.set(p.id, mesh); }
       mesh.userData.target = p; mesh.userData.umbrella.visible = p.umbrella;
+      mesh.userData.halo.visible = risk.has(p.id);
+      mesh.userData.halo.material.color.set(risk.get(p.id) === 2 ? '#f04438' : '#f5ac21');
     }
     const cars = new Set(state.cars.map(c => c.id));
     for (const [id, mesh] of this.carMeshes) if (!cars.has(id)) { this.scene.remove(mesh); releaseEntity(mesh); this.carMeshes.delete(id); }
@@ -255,14 +289,30 @@ export class CampusScene {
       let mesh = this.carMeshes.get(c.id);
       if (!mesh) { mesh = carModel(c); mesh.position.set(c.x, 0.08, c.z); this.scene.add(mesh); this.carMeshes.set(c.id, mesh); }
       mesh.userData.target = c;
-      if (mesh.userData.brakeMat) mesh.userData.brakeMat.emissiveIntensity = c.brake ? 2 : 0.1;
+      if (mesh.userData.brakeMat) mesh.userData.brakeMat.emissiveIntensity = c.brake ? 5 : 0.1;
+      mesh.userData.halo.visible = risk.has(c.id);
+      mesh.userData.halo.material.color.set(risk.get(c.id) === 2 ? '#f04438' : '#f5ac21');
+      const label = mesh.userData.statusLabel;
+      const nearNode = state.devices.some(d => Math.hypot(c.x - d.x, c.z - d.z) < 13);
+      label.visible = c.brake && !!c.stopReason && nearNode;
+      const text = c.speed < 0.15 ? `${c.stopReason} · 已停稳` : c.stopReason === '礼让行人' ? '减速礼让' : c.stopReason;
+      if (label.visible && mesh.userData.statusText !== text) {
+        label.material.map.dispose(); label.material.map = textTexture(text, '#ffffff', c.safetyStop ? '#b52f27' : '#17664f', 86, 112); mesh.userData.statusText = text;
+      }
     }
     for (const d of state.devices) {
       const m = this.devices.get(d.id); if (!m) continue;
       const color = d.level < 0 ? '#7b7f82' : d.level === 2 ? '#ee5c4a' : d.level === 1 ? '#f5b82f' : '#42c997';
       m.roi.visible = m.ring.visible = state.config.roi;
-      m.roi.material.color.set(color); m.roi.material.opacity = d.level > 0 ? 0.12 : 0.045;
+      m.roi.material.color.set(color); m.roi.material.opacity = d.level > 0 ? 0.18 : 0.035;
+      m.ring.material.color.set(color); m.beacon.color.set(color);
       m.lampMat.color.set(color); m.lampMat.emissive.set(color);
+      const person = state.people.find(p => p.id === d.riskPair?.personId), car = state.cars.find(c => c.id === d.riskPair?.carId);
+      m.conflictLine.visible = d.level > 0 && !!person && !!car;
+      if (m.conflictLine.visible) {
+        m.conflictLine.geometry.attributes.position.array.set([person.x, 0.3, person.z, car.x, 0.3, car.z]);
+        m.conflictLine.geometry.attributes.position.needsUpdate = true; m.conflictLine.material.color.set(color);
+      }
       if (m.lastLevel !== d.level || m.lastOnline !== d.online) {
         m.led.material.map.dispose(); m.led.material.map = textTexture(d.level < 0 ? '感知故障' : d.level === 2 ? '危险 · 避让' : d.level === 1 ? '注意来车' : '保持观察', color, '#1b3439', 88);
         m.lastLevel = d.level; m.lastOnline = d.online;
@@ -298,17 +348,29 @@ export class CampusScene {
   render = () => {
     this.animation = requestAnimationFrame(this.render);
     const now = performance.now(), dt = Math.min((now - this.last) / 1000, 0.1); this.last = now; this.frame++;
+    const blend = this.state?.config.paused ? 1 : 1 - Math.exp(-dt * 22);
     for (const mesh of this.personMeshes.values()) {
       const p = mesh.userData.target; if (!p) continue;
-      mesh.position.x = THREE.MathUtils.lerp(mesh.position.x, p.x, 0.32); mesh.position.z = THREE.MathUtils.lerp(mesh.position.z, p.z, 0.32); mesh.rotation.y = p.angle;
-      const swing = Math.sin(p.phase) * 0.47;
+      mesh.position.x = THREE.MathUtils.lerp(mesh.position.x, p.x, blend); mesh.position.z = THREE.MathUtils.lerp(mesh.position.z, p.z, blend); mesh.rotation.y = p.angle;
+      const swing = Math.sin(p.phase) * 0.47 * Math.min(1, Math.hypot(p.vx, p.vz) / 0.4);
       mesh.userData.leftLeg.rotation.x = swing; mesh.userData.rightLeg.rotation.x = -swing; mesh.userData.leftArm.rotation.x = -swing * 0.65; mesh.userData.rightArm.rotation.x = swing * 0.65;
     }
     for (const mesh of this.carMeshes.values()) {
       const p = mesh.userData.target; if (!p) continue;
       if (Math.hypot(mesh.position.x - p.x, mesh.position.z - p.z) > 20) mesh.position.set(p.x, 0.08, p.z);
-      else { mesh.position.x = THREE.MathUtils.lerp(mesh.position.x, p.x, 0.4); mesh.position.z = THREE.MathUtils.lerp(mesh.position.z, p.z, 0.4); }
+      else { mesh.position.x = THREE.MathUtils.lerp(mesh.position.x, p.x, blend); mesh.position.z = THREE.MathUtils.lerp(mesh.position.z, p.z, blend); }
       mesh.rotation.y = p.angle;
+      if (!this.state?.config.paused) for (const wheel of mesh.userData.wheels) {
+        if (wheel.axis === 'y') wheel.mesh.rotateY(p.speed * dt / wheel.radius);
+        else wheel.mesh.rotateZ(p.speed * dt / wheel.radius);
+      }
+    }
+    const pulse = 0.65 + Math.sin((this.state?.time || 0) * 7) * 0.35;
+    for (const m of this.devices.values()) {
+      const level = m.lastLevel || 0;
+      m.lampMat.emissiveIntensity = level > 0 ? 2 + pulse * 4 : 0.6;
+      m.beacon.intensity = level > 0 ? 10 + pulse * 14 : 0;
+      m.ring.material.opacity = level > 0 ? 0.6 + pulse * 0.4 : 0.4;
     }
     if (this.rainMesh.visible && !this.state?.config.paused) {
       const positions = this.rainGeo.attributes.position.array;
