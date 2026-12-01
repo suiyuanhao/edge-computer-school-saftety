@@ -1,5 +1,8 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { Line2 } from 'three/addons/lines/Line2.js';
+import { LineGeometry } from 'three/addons/lines/LineGeometry.js';
+import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
 
 const palette = ['#245b75', '#e6b34d', '#da746c', '#4b8b79', '#c6cbd1', '#785e86', '#31434a', '#e4e9e1'];
 const paint = ['#edece6', '#4e739a', '#a8b8b2', '#d0b877', '#a95f59', '#57666d', '#f2f3f2'];
@@ -233,7 +236,16 @@ export class CampusScene {
     const roiMat = new THREE.MeshBasicMaterial({ color: data.color, transparent: true, opacity: 0.055, depthWrite: false });
     const roi = new THREE.Mesh(new THREE.CircleGeometry(data.radius, 64), roiMat); roi.rotation.x = -Math.PI / 2; roi.position.set(data.x, 0.13, data.z);
     const ring = new THREE.Mesh(new THREE.RingGeometry(data.radius - 0.06, data.radius, 64), new THREE.MeshBasicMaterial({ color: data.color, transparent: true, opacity: 0.38, depthWrite: false })); ring.rotation.x = -Math.PI / 2; ring.position.copy(roi.position);
-    this.world.add(g, roi, ring); this.devices.set(data.id, { group: g, led, lampMat, roi, ring, lastLevel: null, lastOnline: null });
+    const message = sprite('保持观察', '#255a4b'); message.position.set(0, 6.3, 0); message.scale.set(7.5, 1.8, 1); g.add(message); message.visible = false;
+    const prediction = new THREE.Group(); this.scene.add(prediction); prediction.visible = false;
+    const futurePaths = ['#168ada', '#ffa81c'].map(color => {
+      const line = new Line2(new LineGeometry().setPositions([0, 0, 0, 0, 0, 0]), new LineMaterial({ color, linewidth: 3.5, dashed: true, dashSize: 0.6, gapSize: 0.35, depthTest: false }));
+      line.material.resolution.set(this.host.clientWidth, this.host.clientHeight); line.renderOrder = 5; prediction.add(line); return line;
+    });
+    const dangerRing = new THREE.Mesh(new THREE.RingGeometry(0.9, 1.05, 48), new THREE.MeshBasicMaterial({ color: '#ff594b', transparent: true, opacity: 0.85, depthWrite: false }));
+    dangerRing.rotation.x = -Math.PI / 2; prediction.add(dangerRing);
+    const label = sprite('预测接近区', '#c74438'); label.scale.set(6.4, 1.5, 1); prediction.add(label);
+    this.world.add(g, roi, ring); this.devices.set(data.id, { group: g, led, lamp, lampMat, roi, ring, message, prediction, futurePaths, dangerRing, label, lastLevel: null, lastOnline: null });
   }
   setView(view) {
     const views = { overview: [[55, 51, 70], [0, 0, -1]], street: [[-27, 8, 30], [-8, 2, -3]], top: [[0, 100, 0.2], [0, 0, 0]],
@@ -261,11 +273,30 @@ export class CampusScene {
       const m = this.devices.get(d.id); if (!m) continue;
       const color = d.level < 0 ? '#7b7f82' : d.level === 2 ? '#ee5c4a' : d.level === 1 ? '#f5b82f' : '#42c997';
       m.roi.visible = m.ring.visible = state.config.roi;
-      m.roi.material.color.set(color); m.roi.material.opacity = d.level > 0 ? 0.12 : 0.045;
+      m.roi.material.color.set(color); m.roi.material.opacity = d.level > 0 ? 0.16 : 0.045;
+      m.ring.material.color.set(color); m.ring.material.opacity = d.level > 0 ? 0.82 : 0.38;
       m.lampMat.color.set(color); m.lampMat.emissive.set(color);
-      if (m.lastLevel !== d.level || m.lastOnline !== d.online) {
-        m.led.material.map.dispose(); m.led.material.map = textTexture(d.level < 0 ? '感知故障' : d.level === 2 ? '危险 · 避让' : d.level === 1 ? '注意来车' : '保持观察', color, '#1b3439', 88);
+      const displayText = d.level < 0 ? '感知故障' : d.ttc !== null && d.level > 0 ? `${d.level === 2 ? '紧急避让' : '注意来车'}  ${d.ttc.toFixed(1)}s` : d.waitingVehicle ? '停车让行 · 行人通过' : d.level > 0 ? '注意来车' : '保持观察';
+      // Coarse time bucket keeps the sign readable without allocating a texture every frame.
+      const signKey = `${d.level}/${d.waitingVehicle?.vehicleId || ''}/${Math.floor((d.ttc ?? 0) * 2)}`;
+      if (m.signKey !== signKey || m.lastOnline !== d.online) {
+        m.led.material.map.dispose(); m.led.material.map = textTexture(displayText, color, '#1b3439', 88);
+        m.message.material.map.dispose(); m.message.material.map = textTexture(displayText, '#ffffff', d.level === 2 ? '#c44435' : d.level === 1 ? '#9c690d' : '#266a55', 80);
+        m.signKey = signKey;
         m.lastLevel = d.level; m.lastOnline = d.online;
+      }
+      m.message.visible = d.level > 0 || Boolean(d.waitingVehicle);
+      const conflict = d.conflict;
+      const person = conflict && state.people.find(p => p.id === conflict.personId);
+      const car = conflict && state.cars.find(c => c.id === conflict.vehicleId);
+      m.prediction.visible = Boolean(state.config.trajectories && d.level > 0 && person && car && d.ttc !== null);
+      if (m.prediction.visible) {
+        const horizon = Math.min(6, Math.max(1, d.ttc));
+        [person, car].forEach((entity, i) => {
+          m.futurePaths[i].geometry.setPositions([entity.x, 0.28, entity.z, entity.x + (entity.vx || 0) * horizon, 0.28, entity.z + (entity.vz || 0) * horizon]);
+          m.futurePaths[i].computeLineDistances();
+        });
+        m.dangerRing.position.set(conflict.x, 0.3, conflict.z); m.label.position.set(conflict.x, 3.4, conflict.z);
       }
     }
     const rain = state.config.rain / 100; this.rainMesh.visible = rain > 0.1;
@@ -282,18 +313,33 @@ export class CampusScene {
   }
   updateTrails(state) {
     const active = new Set();
-    for (const entity of [...state.people.slice(0, 55), ...state.cars]) {
+    const riskEntities = new Set(state.devices.filter(d => d.level > 0 && d.lastPair).flatMap(d => d.lastPair.split('/')));
+    const shownPeople = state.people.filter((p, i) => i < 35 || riskEntities.has(p.id));
+    for (const entity of [...shownPeople, ...state.cars]) {
       active.add(entity.id); let trail = this.trails.get(entity.id);
-      if (!trail) { const geo = new THREE.BufferGeometry(); const line = new THREE.Line(geo, new THREE.LineBasicMaterial({ color: entity.kind ? '#f5e2a4' : '#418b7f', transparent: true, opacity: 0.5, depthWrite: false })); this.scene.add(line); trail = { points: [], line }; this.trails.set(entity.id, trail); }
+      if (!trail) {
+        const vehicle = Boolean(entity.kind);
+        const material = new LineMaterial({ color: vehicle ? '#ffc857' : '#168ada', linewidth: vehicle ? 3 : 2, transparent: true, opacity: 0.7, depthWrite: false });
+        material.resolution.set(this.host.clientWidth, this.host.clientHeight);
+        const line = new Line2(new LineGeometry(), material);
+        line.renderOrder = 2; this.scene.add(line); trail = { points: [], line, vehicle }; this.trails.set(entity.id, trail);
+      }
       if (trail.points.length && Math.hypot(entity.x - trail.points.at(-1).x, entity.z - trail.points.at(-1).z) > 15) trail.points = [];
-      trail.points.push(new THREE.Vector3(entity.x, 0.14, entity.z)); trail.points = trail.points.slice(-20);
-      trail.line.geometry.dispose(); trail.line.geometry = new THREE.BufferGeometry().setFromPoints(trail.points); trail.line.visible = state.config.trajectories;
+      trail.points.push(new THREE.Vector3(entity.x, 0.24, entity.z)); trail.points = trail.points.slice(-24);
+      const highlighted = riskEntities.has(entity.id);
+      trail.line.material.color.set(highlighted ? '#ff594b' : trail.vehicle ? '#ffc857' : '#168ada');
+      trail.line.material.linewidth = highlighted ? 5 : trail.vehicle ? 3 : 2;
+      trail.line.material.opacity = highlighted ? 1 : trail.vehicle ? 0.82 : 0.65;
+      trail.line.visible = state.config.trajectories && trail.points.length > 1;
+      if (trail.points.length > 1) trail.line.geometry.setPositions(trail.points.flatMap(p => [p.x, p.y, p.z]));
     }
     for (const [id, t] of this.trails) if (!active.has(id)) { this.scene.remove(t.line); t.line.geometry.dispose(); t.line.material.dispose(); this.trails.delete(id); }
   }
   resize() {
     const w = this.host.clientWidth, h = this.host.clientHeight; if (!w || !h) return;
     this.renderer.setSize(w, h); this.camera.aspect = w / h; this.camera.updateProjectionMatrix();
+    for (const t of this.trails.values()) t.line.material.resolution.set(w, h);
+    for (const device of this.devices.values()) for (const line of device.futurePaths) line.material.resolution.set(w, h);
   }
   render = () => {
     this.animation = requestAnimationFrame(this.render);
@@ -309,6 +355,13 @@ export class CampusScene {
       if (Math.hypot(mesh.position.x - p.x, mesh.position.z - p.z) > 20) mesh.position.set(p.x, 0.08, p.z);
       else { mesh.position.x = THREE.MathUtils.lerp(mesh.position.x, p.x, 0.4); mesh.position.z = THREE.MathUtils.lerp(mesh.position.z, p.z, 0.4); }
       mesh.rotation.y = p.angle;
+    }
+    for (const device of this.devices.values()) {
+      const level = device.lastLevel || 0;
+      if (level > 0) {
+        const pulse = 0.9 + 0.28 * (0.5 + 0.5 * Math.sin(now / (level === 2 ? 115 : 220)));
+        device.lamp.scale.setScalar(pulse); device.lampMat.emissiveIntensity = level === 2 ? 3.2 : 2.1;
+      } else { device.lamp.scale.setScalar(1); device.lampMat.emissiveIntensity = 1.2; }
     }
     if (this.rainMesh.visible && !this.state?.config.paused) {
       const positions = this.rainGeo.attributes.position.array;

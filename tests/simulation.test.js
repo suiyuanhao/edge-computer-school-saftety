@@ -16,6 +16,27 @@ test('seeded motion is reproducible and people move through YUKA', () => {
   assert.notEqual(a.people[0].z, initial);
   assert.ok(a.people.every(p => Number.isFinite(p.x) && Number.isFinite(p.z)));
 });
+test('after-school crowd preserves its original volume and prevents pedestrian vehicle overlap', () => {
+  const s = new Simulation(); s.preset('peak');
+  let overlap = false, alert = false, vehicleMoved = false;
+  for (let i = 0; i < 600; i++) {
+    s.step(0.05);
+    alert ||= s.devices.some(d => d.level > 0);
+    vehicleMoved ||= s.cars.some(c => c.speed > 0.2);
+    for (const p of s.people) for (const c of s.cars) {
+      const length = c.kind === 'bus' ? 7.2 : c.kind === 'bike' ? 1.6 : 4.2;
+      const width = c.kind === 'bus' ? 2.25 : c.kind === 'bike' ? 0.8 : 1.85;
+      const along = Math.abs(c.axis === 'x' ? p.x - c.x : p.z - c.z);
+      const across = Math.abs(c.axis === 'x' ? p.z - c.z : p.x - c.x);
+      if (along < length / 2 + 0.18 && across < width / 2 + 0.18) overlap = true;
+    }
+  }
+  assert.equal(s.people.length, 110, 'the after-school crowd size should remain unchanged');
+  assert.equal(s.cars.length, 16, 'the after-school traffic count should remain unchanged');
+  assert.ok(alert, 'the devices should show a predicted conflict alert');
+  assert.ok(vehicleMoved, 'vehicles should keep flowing between yield events');
+  assert.equal(overlap, false, 'pedestrian paths should not pass through vehicle footprints');
+});
 test('policy hot swap preserves live state and rollback blocks replay', () => {
   const s = new Simulation(), d = s.devices[0]; const target = s.people[0]; d.lastVoice = 15;
   const policy = { deviceId: d.id, generation: 2, version: 'P2', name: '高峰', params: TEMPLATES.peak, roiVersion: 1, expiresAt: 999 };

@@ -30,6 +30,58 @@ export function collisionTime(a, b, radius = 1.4, horizon = 6) {
   return t >= 0 && t <= horizon ? t : Infinity;
 }
 
+function collisionRadius(vehicle) {
+  if (vehicle.kind === 'bus') return 2.1;
+  if (vehicle.kind === 'bike') return 1.1;
+  return 1.6;
+}
+
+function vehicleSize(car) {
+  return car.kind === 'bus' ? { length: 7.2, width: 2.25 } : car.kind === 'bike' ? { length: 1.6, width: 0.8 } : { length: 4.2, width: 1.85 };
+}
+
+// Segment against the vehicle footprint, expanded by a pedestrian's body radius.
+function crossesVehicle(x, z, nextX, nextZ, car) {
+  const size = vehicleSize(car), padding = 0.22;
+  const hx = (car.axis === 'x' ? size.length : size.width) / 2 + padding;
+  const hz = (car.axis === 'z' ? size.length : size.width) / 2 + padding;
+  let enter = 0, exit = 1;
+  for (const [start, delta, center, half] of [[x, nextX - x, car.x, hx], [z, nextZ - z, car.z, hz]]) {
+    if (Math.abs(delta) < 1e-8) { if (Math.abs(start - center) >= half) return false; }
+    else {
+      const a = (center - half - start) / delta, b = (center + half - start) / delta;
+      enter = Math.max(enter, Math.min(a, b)); exit = Math.min(exit, Math.max(a, b));
+      if (enter >= exit) return false;
+    }
+  }
+  return enter < exit;
+}
+
+function routeConflict(person, car) {
+  const route = person.route;
+  const start = Math.max(0, Math.min(route.length - 2, (person.path?._index ?? 1) - 1));
+  for (let i = start; i < route.length - 1; i++) {
+    const a = route[i], b = route[i + 1];
+    const lane = car.axis === 'x' ? car.z : car.x;
+    const aSide = car.axis === 'x' ? a[1] : a[0], bSide = car.axis === 'x' ? b[1] : b[0];
+    if (Math.abs(bSide - aSide) < 0.01 || lane < Math.min(aSide, bSide) || lane > Math.max(aSide, bSide)) continue;
+    const f = (lane - aSide) / (bSide - aSide);
+    const cross = { x: a[0] + (b[0] - a[0]) * f, z: a[1] + (b[1] - a[1]) * f };
+    const currentToCross = Math.hypot(cross.x - person.x, cross.z - person.z);
+    if (i === start) {
+      const sx = b[0] - a[0], sz = b[1] - a[1];
+      if ((cross.x - person.x) * sx + (cross.z - person.z) * sz < -0.25) continue;
+    }
+    const personEta = currentToCross / Math.max(person.body.maxSpeed, 0.75);
+    const carHalfLength = car.kind === 'bus' ? 3.6 : car.kind === 'bike' ? 0.7 : 2.1;
+    const along = ((car.axis === 'x' ? cross.x - car.x : cross.z - car.z) * car.direction) - carHalfLength - 0.45;
+    if (along < -0.5) continue;
+    const carEta = Math.max(0, along) / Math.max(car.speed, 0.5);
+    if (carEta <= 8 && Math.abs(carEta - personEta) <= 1.8) return { point: cross, personEta, carEta };
+  }
+  return null;
+}
+
 export function validatePolicy(candidate, device, currentTime = 0) {
   if (!candidate || candidate.deviceId !== device.id) return '目标设备不匹配';
   if (!Number.isInteger(candidate.generation) || candidate.generation <= device.seenGeneration) return '发布代次过旧 / 重放';
@@ -102,6 +154,16 @@ export class Simulation {
     const person = { id, body, path, route, end: last, color: Math.floor(this.rng() * 8), height: this.random(0.9, 1.1),
       umbrella: this.rng() < this.config.rain / 100, x: body.position.x, z: body.position.z,
       vx: 0, vz: 0, angle: 0, phase: this.random(0, 6.28), backpack: this.rng() > 0.35 };
+    // Keep the existing routes and random stream; only resolve an occupied spawn footprint.
+    for (const car of this.cars) {
+      if (!crossesVehicle(person.x, person.z, person.x, person.z, car)) continue;
+      const size = vehicleSize(car);
+      const hx = (car.axis === 'x' ? size.length : size.width) / 2 + 0.3;
+      const hz = (car.axis === 'z' ? size.length : size.width) / 2 + 0.3;
+      if (hx - Math.abs(person.x - car.x) < hz - Math.abs(person.z - car.z)) person.x = car.x + Math.sign(person.x - car.x || 1) * hx;
+      else person.z = car.z + Math.sign(person.z - car.z || 1) * hz;
+      body.position.set(person.x, 0, person.z);
+    }
     this.people.push(person); return person;
   }
   makeCar(forced = null) {
@@ -190,6 +252,30 @@ export class Simulation {
     for (let i = this.people.length - 1; i >= 0; i--) {
       const p = this.people[i]; const prevX = p.x, prevZ = p.z;
       p.body.update(dt);
+      const obstacle = this.cars.find(car => crossesVehicle(prevX, prevZ, p.body.position.x, p.body.position.z, car));
+      if (obstacle && obstacle.speed < 0.15 && !p.detour) {
+        const size = vehicleSize(obstacle), padding = 0.65;
+        const hx = (obstacle.axis === 'x' ? size.length : size.width) / 2 + padding;
+        const hz = (obstacle.axis === 'z' ? size.length : size.width) / 2 + padding;
+        const target = p.route[Math.min(p.path._index, p.route.length - 1)];
+        if (Math.abs(target[1] - prevZ) >= Math.abs(target[0] - prevX)) {
+          const sideX = prevX < obstacle.x ? obstacle.x - hx : obstacle.x + hx;
+          const farZ = obstacle.z + Math.sign(target[1] - prevZ || 1) * hz;
+          p.detour = [[sideX, prevZ], [sideX, farZ]];
+        } else {
+          const sideZ = prevZ < obstacle.z ? obstacle.z - hz : obstacle.z + hz;
+          const farX = obstacle.x + Math.sign(target[0] - prevX || 1) * hx;
+          p.detour = [[prevX, sideZ], [farX, sideZ]];
+        }
+      }
+      if (p.detour?.length) {
+        const [x, z] = p.detour[0], distance = Math.hypot(x - prevX, z - prevZ);
+        const travel = Math.min(distance, p.body.maxSpeed * dt);
+        p.body.position.set(prevX + (x - prevX) / (distance || 1) * travel, 0, prevZ + (z - prevZ) / (distance || 1) * travel);
+        if (distance < 0.1) { p.detour.shift(); if (!p.detour.length) p.detour = null; }
+      }
+      p.waiting = this.cars.some(car => crossesVehicle(prevX, prevZ, p.body.position.x, p.body.position.z, car));
+      if (p.waiting) { p.body.position.set(prevX, 0, prevZ); p.body.velocity.set(0, 0, 0); }
       p.x = p.body.position.x; p.z = p.body.position.z;
       p.vx = (p.x - prevX) / dt; p.vz = (p.z - prevZ) / dt;
       if (Math.hypot(p.vx, p.vz) > 0.1) p.angle = Math.atan2(p.vx, p.vz);
@@ -199,22 +285,66 @@ export class Simulation {
     for (const c of this.cars) {
       let desired = this.config.speed / 3.6 * c.factor * (c.kind === 'bus' ? 0.78 : c.kind === 'bike' ? 0.8 : 1);
       c.brake = false;
+      let conflict = null;
+      for (const p of this.people) {
+        const candidate = routeConflict(p, c);
+        if (candidate && (!conflict || candidate.carEta < conflict.carEta)) conflict = { ...candidate, person: p };
+      }
+      if (!c.yielding && conflict && conflict.carEta <= 5.5) {
+        const halfLength = c.kind === 'bus' ? 3.6 : c.kind === 'bike' ? 0.7 : 2.1;
+        const stopCoord = (c.axis === 'x' ? conflict.point.x : conflict.point.z) - c.direction * (halfLength + 1.2);
+        c.yielding = true; c.yieldingFor = conflict.person.id; c.yieldPoint = conflict.point;
+        c.yieldStop = { axis: c.axis, coord: stopCoord }; c.yieldTtc = conflict.carEta;
+      }
+      if (c.yielding) {
+        const p = this.people.find(person => person.id === c.yieldingFor);
+        if (!p) { c.yielding = false; c.yieldingFor = null; c.yieldPoint = null; c.yieldStop = null; }
+        else {
+          const dx = p.x - c.yieldPoint.x, dz = p.z - c.yieldPoint.z;
+          if (Math.hypot(dx, dz) > 1.2 && dx * p.vx + dz * p.vz > 0) {
+            c.yielding = false; c.yieldingFor = null; c.yieldPoint = null; c.yieldStop = null;
+          }
+        }
+      }
+      if (c.yielding) {
+        const remaining = (c.yieldStop.coord - (c.axis === 'x' ? c.x : c.z)) * c.direction;
+        desired = Math.min(desired, Math.sqrt(2 * 3 * Math.max(0, remaining - 0.3)));
+        c.brake = desired < c.speed || c.speed < 0.1;
+      }
       if (!c.reckless) {
         const near = this.people.some(p => {
           const along = (c.axis === 'x' ? p.x - c.x : p.z - c.z) * c.direction;
           const side = Math.abs(c.axis === 'x' ? p.z - c.z : p.x - c.x);
           return along > 0 && along < 4 + c.speed * (this.config.rain > 50 ? 2.4 : 1.7) && side < 2.2;
         });
-        if (near) { desired = 0.5; c.brake = true; }
+        if (near) { desired = Math.min(desired, 0.5); c.brake = true; }
       }
       for (const other of this.cars) {
         if (other === c || other.axis !== c.axis || other.direction !== c.direction) continue;
         const gap = ((c.axis === 'x' ? other.x - c.x : other.z - c.z)) * c.direction;
         if (gap > 0 && gap < 4.5 + c.speed * 1.1) { desired = Math.min(desired, Math.max(0, other.speed - 1)); c.brake = true; }
       }
+      let movementLimit = Infinity;
+      const size = vehicleSize(c);
+      for (const p of this.people) {
+        const along = (c.axis === 'x' ? p.x - c.x : p.z - c.z) * c.direction;
+        const side = Math.abs(c.axis === 'x' ? p.z - c.z : p.x - c.x);
+        if (along > 0 && side < size.width / 2 + 0.48) movementLimit = Math.min(movementLimit, Math.max(0, along - size.length / 2 - 0.6));
+      }
+      if (Number.isFinite(movementLimit)) desired = Math.min(desired, Math.sqrt(2 * 5 * movementLimit));
       c.speed += Math.max(-5 * dt, Math.min(2.1 * dt, desired - c.speed));
+      if (c.speed * dt > movementLimit) { c.speed = movementLimit / dt; c.brake = true; }
       c.vx = c.axis === 'x' ? c.speed * c.direction : 0; c.vz = c.axis === 'z' ? c.speed * c.direction : 0;
       c.x += c.vx * dt; c.z += c.vz * dt;
+      if (c.yielding && c.yieldStop) {
+        const position = c.yieldStop.axis === 'x' ? c.x : c.z;
+        const pastStop = (position - c.yieldStop.coord) * c.direction > 0;
+        const previousPosition = position - (c.axis === 'x' ? c.vx : c.vz) * dt;
+        if (pastStop && (previousPosition - c.yieldStop.coord) * c.direction <= 0) {
+          if (c.yieldStop.axis === 'x') c.x = c.yieldStop.coord; else c.z = c.yieldStop.coord;
+          c.speed = 0; c.vx = 0; c.vz = 0;
+        }
+      }
       if (Math.abs(c.x) > 48) c.x = -Math.sign(c.x) * 47;
       if (Math.abs(c.z) > 36) c.z = -Math.sign(c.z) * 35;
     }
@@ -230,7 +360,7 @@ export class Simulation {
       d.policy = { ...TEMPLATES.normal }; d.policyName = '本地默认'; d.activeVersion = 'DEFAULT'; d.expiresAt = Infinity;
       this.addEvent('policy', '策略到期，恢复本地默认', '', d.id);
     }
-    if (!d.camera) { d.level = -1; d.ttc = null; d.people = 0; d.cars = 0; return; }
+    if (!d.camera) { d.level = -1; d.ttc = null; d.people = 0; d.cars = 0; d.conflict = null; d.waitingVehicle = null; return; }
     const inside = a => Math.hypot(a.x - d.x, a.z - d.z) < d.radius + (a.kind ? 5 : 0);
     const people = this.people.filter(inside);
     const candidates = this.cars.filter(inside);
@@ -249,12 +379,18 @@ export class Simulation {
     d.effective = { warning, emergency, crowd: d.policy.crowd, cooldown: d.policy.cooldown };
     d.mode = this.config.rain > 50 ? '雨天保护' : peak ? '高峰保护' : d.policyName;
     let ttc = Infinity, pair = null, minDistance = Infinity;
+    d.conflict = null;
     for (const person of people) for (const car of cars) {
-      const r = car.kind === 'bus' ? 2.1 : car.kind === 'bike' ? 1.1 : 1.6;
+      const r = collisionRadius(car);
       const t = collisionTime(person, car, r);
       minDistance = Math.min(minDistance, Math.hypot(person.x - car.x, person.z - car.z));
-      if (t < ttc) { ttc = t; pair = `${person.id}/${car.id}`; }
+      if (t < ttc) {
+        ttc = t; pair = `${person.id}/${car.id}`;
+        d.conflict = { personId: person.id, vehicleId: car.id, x: person.x + person.vx * t, z: person.z + person.vz * t };
+      }
     }
+    const waitingCar = cars.find(c => c.yielding && c.speed < 0.15 && people.some(p => p.id === c.yieldingFor));
+    d.waitingVehicle = waitingCar ? { personId: waitingCar.yieldingFor, vehicleId: waitingCar.id } : null;
     d.ttc = Number.isFinite(ttc) ? Math.round(ttc * 100) / 100 : null;
     d.minDistance = Number.isFinite(minDistance) ? minDistance : null;
     const level = ttc <= emergency ? 2 : ttc <= warning ? 1 : 0;
@@ -279,8 +415,8 @@ export class Simulation {
   snapshot() {
     return {
       time: this.time, config: this.config,
-      people: this.people.map(({ id, x, z, vx, vz, angle, color, height, umbrella, phase, backpack }) => ({ id, x, z, vx, vz, angle, color, height, umbrella, phase, backpack })),
-      cars: this.cars.map(({ id, kind, x, z, angle, speed, color, brake, reckless, injected }) => ({ id, kind, x, z, angle, speed, color, brake, reckless, injected })),
+      people: this.people.map(({ id, x, z, vx, vz, angle, color, height, umbrella, phase, backpack, waiting }) => ({ id, x, z, vx, vz, angle, color, height, umbrella, phase, backpack, waiting })),
+      cars: this.cars.map(({ id, kind, x, z, vx, vz, angle, speed, color, brake, yielding, yieldingFor, yieldPoint, reckless, injected }) => ({ id, kind, x, z, vx, vz, angle, speed, color, brake, yielding, yieldingFor, yieldPoint, reckless, injected })),
       devices: this.devices.map(d => ({ ...d, currentPeople: undefined, currentCars: undefined, previous: undefined })),
       events: this.events.slice(0, 80), history: this.history,
     };
