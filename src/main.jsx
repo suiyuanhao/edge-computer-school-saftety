@@ -9,6 +9,7 @@ import {
   TriangleAlert, Users, Video, Volume2, VolumeX, Wifi, WifiOff, X, Zap,
 } from 'lucide-react';
 import { CampusScene } from './scene.js';
+import { ALERT_SOUNDS, AlertSoundRouter, AlertSoundPlayer } from './alert-sounds.js';
 import './style.css';
 
 const LEVEL = { '-1': '感知故障', 0: '常态监测', 1: '来车警告', 2: '紧急避让' };
@@ -52,8 +53,9 @@ function App() {
   const [selected, setSelected] = useState('E01'), [view, setView] = useState('overview'), [toast, setToast] = useState(null);
   const [template, setTemplate] = useState('normal'), [draft, setDraft] = useState({ ...TEMPLATE.normal });
   const [sound, setSound] = useState(false), [showAbout, setShowAbout] = useState(false), [logFilter, setLogFilter] = useState('all');
-  const sceneRef = useRef(), audio = useRef(), spoken = useRef(0), latest = useRef(null);
+  const sceneRef = useRef(), audio = useRef(), player = useRef(), soundRouter = useRef(new AlertSoundRouter()), latest = useRef(null);
   latest.current = state;
+  const wasPaused = useRef(false);
   function notice(text, error = false) { setToast({ text, error }); }
   async function act(type, data = {}) {
     if (type === 'config') setState(s => {
@@ -83,16 +85,38 @@ function App() {
   }, []);
   useEffect(() => { if (toast) { const t = setTimeout(() => setToast(null), 4200); return () => clearTimeout(t); } }, [toast]);
   useEffect(() => {
-    if (!sound || !state) return;
-    const event = state.events.find(e => e.type === 'danger' && e.id > spoken.current && !e.detail.includes('冷却'));
-    if (event) {
-      spoken.current = event.id;
-      try {
-        const ctx = audio.current; if (!ctx || ctx.state !== 'running') return;
-        const osc = ctx.createOscillator(), gain = ctx.createGain(); osc.connect(gain); gain.connect(ctx.destination); osc.type = 'sine'; osc.frequency.setValueAtTime(780, ctx.currentTime); osc.frequency.linearRampToValueAtTime(1100, ctx.currentTime + 0.14); gain.gain.setValueAtTime(0.045, ctx.currentTime); gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.23); osc.start(); osc.stop(ctx.currentTime + 0.25);
-      } catch { /* Audio can be suspended by the browser. */ }
-    }
+    if (!state) return;
+    if (state.config.paused && !wasPaused.current) player.current?.stop();
+    wasPaused.current = state.config.paused;
+    const kind = soundRouter.current.next(state, performance.now() / 1000, !sound || state.config.paused || audio.current?.state !== 'running');
+    if (kind) player.current?.play(kind);
   }, [state, sound]);
+  useEffect(() => () => { player.current?.stop(); audio.current?.close(); }, []);
+  async function enableSound() {
+    const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+    if (!AudioContextClass) throw new Error('当前浏览器不支持提示音');
+    audio.current ||= new AudioContextClass();
+    player.current ||= new AlertSoundPlayer(audio.current);
+    await audio.current.resume();
+    if (audio.current.state !== 'running') throw new Error('提示音未能启用，请再次点击');
+    if (latest.current) soundRouter.current.rebase(latest.current);
+    setSound(true);
+  }
+  async function toggleSound() {
+    if (sound) { player.current?.stop(); setSound(false); return; }
+    try { await enableSound(); notice('提示音已开启：警告双短音，紧急高低交替，停车下降三音'); }
+    catch (error) { notice(error.message, true); }
+  }
+  async function previewSound(kind) {
+    try {
+      await enableSound(); player.current.play(kind);
+      const spec = ALERT_SOUNDS[kind], last = spec.notes.at(-1);
+      soundRouter.current.until = performance.now() / 1000 + last[0] + last[2] + 0.2;
+      soundRouter.current.priority = spec.priority;
+      notice(`试听：${spec.name}`);
+    }
+    catch (error) { notice(error.message, true); }
+  }
   const config = state?.config || {};
   const devices = state?.devices || [];
   const device = devices.find(d => d.id === selected);
@@ -141,6 +165,7 @@ function App() {
               <Slider id="obstruction" label="转角遮挡压力" value={config.obstruction || 0} max={85} unit="%" onChange={v => configChange({ obstruction: v })} />
               <Slider id="hour" label="场景时刻" value={config.hour || 12} min={6} max={22} unit="时" onChange={v => configChange({ hour: v })} />
             </Section>
+            <Section title="预警声音"><Toggle label="分级提示音" icon={Volume2} checked={sound} onChange={toggleSound} /><span className="meta-line">常态保持安静。警告双短音，紧急高低交替，保护停车下降三音；紧急升级优先，重复事件冷却。</span><div className="sound-previews">{Object.entries(ALERT_SOUNDS).map(([kind, spec]) => <button type="button" className="btn" key={kind} onClick={() => previewSound(kind)} aria-label={`试听${spec.name}`}><Volume2 size={14} />{spec.name}</button>)}</div><span className="meta-line">试听会开启声音，不改变场景或触发预警。暂停和关闭提示音会停止自动播报。</span></Section>
             <Section title="画面图层"><Toggle label="设备责任区 ROI" icon={Focus} checked={config.roi ?? true} onChange={v => configChange({ roi: v })} /><Toggle label="运动轨迹" icon={Route} checked={config.trajectories ?? true} onChange={v => configChange({ trajectories: v })} /></Section>
           </>}
           {tab === 'policy' && <>
@@ -189,7 +214,7 @@ function App() {
           <div className="view-tools"><IconButton icon={Map} label="路口全景" active={view === 'overview'} onClick={() => setView('overview')} /><IconButton icon={Layers3} label="俯视视角" active={view === 'top'} onClick={() => setView('top')} /><IconButton icon={Eye} label="行人视角" active={view === 'street'} onClick={() => setView('street')} /><span /><IconButton icon={Focus} label="聚焦所选边缘设备" onClick={() => setView(selected)} /><IconButton icon={Camera} label="场景快照" onClick={downloadCapture} /></div>
           {!state && <div className="loading-scene"><LoaderCircle size={25} className="spin" /><span>连接仿真引擎</span></div>}
           <div className="scene-legend"><span><i style={{ background: '#279e8d' }} />出口 E01</span><span><i style={{ background: '#4586d4' }} />交汇 E02</span><span><i style={{ background: '#b88a42' }} />转角 E03</span></div>
-          <div className="playback"><IconButton icon={config.paused ? Play : Pause} label={config.paused ? '继续仿真' : '暂停仿真'} onClick={() => configChange({ paused: !config.paused })} /><span className="timecode">{formatTime(state?.time || 0)}</span><div className="speed-buttons">{[0.5, 1, 2, 4].map(n => <button key={n} className={config.timeScale === n ? 'chosen' : ''} onClick={() => configChange({ timeScale: n })}>{n}×</button>)}</div><span className="toolbar-divider" /><IconButton icon={RotateCcw} label="重置固定种子 2026" onClick={() => { act('reset', { seed: 2026 }); notice('已重置，随机种子 2026'); }} /><IconButton icon={sound ? Volume2 : VolumeX} label={sound ? '关闭提示音' : '开启提示音'} active={sound} onClick={async () => { if (!sound) { audio.current ||= new AudioContext(); await audio.current.resume(); spoken.current = state?.events[0]?.id || 0; } setSound(!sound); }} /></div>
+          <div className="playback"><IconButton icon={config.paused ? Play : Pause} label={config.paused ? '继续仿真' : '暂停仿真'} onClick={() => configChange({ paused: !config.paused })} /><span className="timecode">{formatTime(state?.time || 0)}</span><div className="speed-buttons">{[0.5, 1, 2, 4].map(n => <button key={n} className={config.timeScale === n ? 'chosen' : ''} onClick={() => configChange({ timeScale: n })}>{n}×</button>)}</div><span className="toolbar-divider" /><IconButton icon={RotateCcw} label="重置固定种子 2026" onClick={() => { act('reset', { seed: 2026 }); notice('已重置，随机种子 2026'); }} /><IconButton icon={sound ? Volume2 : VolumeX} label={sound ? '关闭提示音' : '开启提示音'} active={sound} onClick={toggleSound} /></div>
           <div className="scene-coordinate">N <span>↑</span><small>米制坐标</small></div>
         </div>
         <div className="device-strip" aria-label="边缘节点">{devices.map(d => <button key={d.id} className={`device-summary ${selected === d.id ? 'selected' : ''}`} onClick={() => select(d.id)}><div className="device-title"><span className="device-id" style={{ '--node': d.color }}><Radio size={14} />{d.id}</span><span className={`state-label level-${d.level}`}>{LEVEL[d.level]}</span></div><strong>{d.name}</strong><div className="device-readings"><span>TTC <b>{d.ttc === null ? '—' : d.ttc.toFixed(1)}<small>s</small></b></span><span>{d.people} 人 · {d.cars} 车</span><span className={!d.online ? 'red' : ''}>{d.online ? <Wifi size={12} /> : <WifiOff size={12} />}{d.activeVersion}</span></div></button>)}</div>
