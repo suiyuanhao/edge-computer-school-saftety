@@ -56,7 +56,12 @@ function App() {
   latest.current = state;
   function notice(text, error = false) { setToast({ text, error }); }
   async function act(type, data = {}) {
-    if (type === 'config') setState(s => s ? { ...s, config: { ...s.config, ...data.patch } } : s);
+    if (type === 'config') setState(s => {
+      if (!s) return s;
+      const config = { ...s.config, ...data.patch };
+      if (data.patch.scenarios) config.scenarios = { ...s.config.scenarios, ...data.patch.scenarios };
+      return { ...s, config };
+    });
     if (type === 'network' || type === 'camera') setState(s => s ? { ...s, devices: s.devices.map(d => d.id === data.deviceId ? { ...d, ...(type === 'network' ? { online: data.online } : { camera: data.enabled }) } : d) } : s);
     try {
       const response = await fetch('/api/action', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ type, ...data }) });
@@ -119,9 +124,17 @@ function App() {
             <Section title="场景预设"><div className="preset-grid">{[{ id: 'normal', name: '日常通行', icon: Sun }, { id: 'peak', name: '下课高峰', icon: Users }, { id: 'rain', name: '雨天湿滑', icon: Cloud }, { id: 'blind', name: '转角盲区', icon: Eye }].map(({ id, name, icon: Icon }) => <button key={id} className={`preset ${config.pressure === id ? 'chosen' : ''}`} onClick={() => act('preset', { name: id })}><Icon size={18} /><span>{name}</span></button>)}</div></Section>
             <Section title="人车通行" extra={<Users size={15} />}>
               <Slider id="population" label="行人数" value={config.population || 0} max={160} unit="人" onChange={v => configChange({ population: v })} />
-              <Slider id="vehicles" label="车辆数（含两轮）" value={config.vehicles || 0} max={24} unit="辆" onChange={v => configChange({ vehicles: v })} />
+              <Slider id="vehicles" label="背景车辆数" value={config.vehicles || 0} max={24} unit="辆" onChange={v => configChange({ vehicles: v })} />
               <Slider id="speed" label="期望车速" value={config.speed || 22} min={5} max={50} unit="km/h" onChange={v => configChange({ speed: v })} />
               <Slider id="compliance" label="驾驶礼让率" value={config.compliance ?? 88} unit="%" onChange={v => configChange({ compliance: v })} />
+              <span className="meta-line">普通车流：自行车 / 汽车约 8:2；特殊摩托单独注入</span>
+            </Section>
+            <Section title="特殊交通事件">
+              <Toggle label="高速摩托 35-45 km/h" icon={Zap} checked={config.scenarios?.highSpeedMotorcycle ?? false} onChange={v => configChange({ scenarios: { highSpeedMotorcycle: v } })} />
+              <Toggle label="鬼探头 · 遮挡后横穿" icon={Eye} checked={config.scenarios?.ghostProbe ?? false} onChange={v => configChange({ scenarios: { ghostProbe: v } })} />
+              <Toggle label="车辆急转弯" icon={Route} checked={config.scenarios?.sharpTurn ?? false} onChange={v => configChange({ scenarios: { sharpTurn: v } })} />
+              <Toggle label="转角视野盲区" icon={Focus} checked={config.scenarios?.blindSpot ?? false} onChange={v => configChange({ scenarios: { blindSpot: v } })} />
+              <span className="meta-line">开启后按仿真间隔重复出现，可单项停用。车辆减速礼让，预测接近触发 TTC 声光提醒；盲区模式缩短 E03 可见距离。</span>
             </Section>
             <Section title="天气与环境" extra={<Sun size={15} />}>
               <Slider id="rain" label="降雨强度" value={config.rain || 0} unit="%" onChange={v => configChange({ rain: v })} />

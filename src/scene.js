@@ -3,6 +3,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { Line2 } from 'three/addons/lines/Line2.js';
 import { LineGeometry } from 'three/addons/lines/LineGeometry.js';
 import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
+import { VEHICLE_SIZE } from '../shared/geometry.js';
 
 const palette = ['#245b75', '#e6b34d', '#da746c', '#4b8b79', '#c6cbd1', '#785e86', '#31434a', '#e4e9e1'];
 const paint = ['#edece6', '#4e739a', '#a8b8b2', '#d0b877', '#a95f59', '#57666d', '#f2f3f2'];
@@ -51,6 +52,9 @@ function personModel(data) {
   const group = new THREE.Group(); const shirt = palette[data.color % palette.length];
   const pants = data.color % 3 === 0 ? '#34424e' : '#5c686c';
   box(group, 0.43, 0.58, 0.26, 0, 1.08, 0, shirt);
+  sphere(group, 0.14, -0.2, 1.27, 0, shirt, [0.8, 1, 0.9]);
+  sphere(group, 0.14, 0.2, 1.27, 0, shirt, [0.8, 1, 0.9]);
+  cylinder(group, 0.065, 0.16, 0, 1.4, 0, '#d9b093');
   sphere(group, 0.16, 0, 1.54, 0, '#d9b093', [0.92, 1.08, 0.9]);
   sphere(group, 0.163, 0, 1.63, -0.02, '#2d3030', [1, 0.65, 1]);
   const leftLeg = new THREE.Group(), rightLeg = new THREE.Group(), leftArm = new THREE.Group(), rightArm = new THREE.Group();
@@ -60,6 +64,7 @@ function personModel(data) {
   leftArm.position.set(-0.29, 1.31, 0); rightArm.position.set(0.29, 1.31, 0);
   box(leftArm, 0.13, 0.4, 0.16, 0, -0.16, 0, shirt); box(rightArm, 0.13, 0.4, 0.16, 0, -0.16, 0, shirt);
   box(leftArm, 0.11, 0.2, 0.12, 0, -0.43, 0, '#d9b093'); box(rightArm, 0.11, 0.2, 0.12, 0, -0.43, 0, '#d9b093');
+  sphere(leftArm, 0.065, 0, -0.56, 0, '#d9b093'); sphere(rightArm, 0.065, 0, -0.56, 0, '#d9b093');
   group.add(leftLeg, rightLeg, leftArm, rightArm);
   if (data.backpack) box(group, 0.34, 0.43, 0.16, 0, 1.13, -0.2, data.color % 2 ? '#b6936a' : '#334e58');
   const umbrella = new THREE.Group();
@@ -71,16 +76,21 @@ function personModel(data) {
 }
 function carModel(data) {
   const g = new THREE.Group();
-  if (data.kind === 'bike') {
+  g.userData.wheels = [];
+  if (data.kind === 'bike' || data.kind === 'motorcycle') {
+    const motorcycle = data.kind === 'motorcycle';
     const rubber = mat('#2b3334'); const rims = new THREE.TorusGeometry(0.3, 0.045, 5, 16);
-    for (const z of [-0.62, 0.62]) { const wheel = new THREE.Mesh(rims, rubber); wheel.rotation.y = Math.PI / 2; wheel.position.set(0, 0.35, z); g.add(wheel); }
-    box(g, 0.14, 0.2, 1.03, 0, 0.61, 0, '#3e827a'); box(g, 0.48, 0.07, 0.12, 0, 1.05, 0.55, '#3d4546');
-    box(g, 0.11, 0.55, 0.12, 0, 0.8, 0.54, '#3b4244'); box(g, 0.3, 0.12, 0.3, 0, 0.84, -0.18, '#2c3438');
-    const rider = personModel({ color: data.color, height: 0.9, backpack: false, umbrella: false }); rider.position.y = 0.25;
+    const axle = motorcycle ? 0.78 : 0.62;
+    for (const z of [-axle, axle]) { const wheel = new THREE.Mesh(rims, rubber); wheel.rotation.y = Math.PI / 2; wheel.position.set(0, 0.35, z); g.add(wheel); g.userData.wheels.push({ mesh: wheel, axis: 'z', radius: 0.3 }); }
+    box(g, motorcycle ? 0.5 : 0.14, motorcycle ? 0.56 : 0.2, motorcycle ? 1.16 : 1.03, 0, motorcycle ? 0.83 : 0.61, 0, motorcycle ? '#4b647b' : '#3e827a');
+    box(g, 0.48, 0.07, 0.12, 0, 1.05, 0.55, '#3d4546');
+    box(g, 0.11, 0.55, 0.12, 0, 0.8, 0.54, '#3b4244'); box(g, motorcycle ? 0.48 : 0.3, motorcycle ? 0.23 : 0.12, motorcycle ? 0.46 : 0.3, 0, 0.84, -0.18, '#2c3438');
+    const rider = personModel({ color: data.color, height: motorcycle ? 1 : 0.9, backpack: false, umbrella: false }); rider.position.y = 0.25;
     rider.userData.leftLeg.rotation.x = -0.65; rider.userData.rightLeg.rotation.x = -0.65; g.add(rider);
-    box(g, 0.48, 0.4, 0.45, 0, 1.06, -0.7, '#e4b73c');
+    if (motorcycle) sphere(g, 0.19, 0, 1.77, -0.2, '#e9c354', [0.9, 0.8, 1]);
+    else box(g, 0.48, 0.4, 0.45, 0, 1.06, -0.7, '#e4b73c');
   } else {
-    const bus = data.kind === 'bus'; const length = bus ? 7.2 : 4.2, width = bus ? 2.25 : 1.85;
+    const bus = data.kind === 'bus'; const { length, width } = VEHICLE_SIZE[data.kind] || VEHICLE_SIZE.car;
     const color = bus ? '#71a99b' : paint[data.color % paint.length];
     box(g, width, bus ? 1.7 : 0.58, length, 0, bus ? 1.42 : 0.72, 0, color, { metalness: 0.2, roughness: 0.4 });
     box(g, width - 0.14, bus ? 0.7 : 0.62, bus ? length - 0.5 : 2.24, 0, bus ? 1.83 : 1.25, -0.2, '#395765', { metalness: 0.3, roughness: 0.18 });
@@ -89,6 +99,7 @@ function carModel(data) {
     const wheelGeo = new THREE.CylinderGeometry(bus ? 0.43 : 0.34, bus ? 0.43 : 0.34, 0.19, 12);
     for (const x of [-width / 2, width / 2]) for (const z of [-length * 0.32, length * 0.32]) {
       const wheel = new THREE.Mesh(wheelGeo, mat('#283034')); wheel.rotation.z = Math.PI / 2; wheel.position.set(x, 0.39, z); g.add(wheel);
+      g.userData.wheels.push({ mesh: wheel, axis: 'y', radius: bus ? 0.43 : 0.34 });
       const rim = new THREE.Mesh(new THREE.CylinderGeometry(0.17, 0.17, 0.205, 12), mat('#aab4b6', { metalness: 0.7 })); rim.rotation.z = Math.PI / 2; rim.position.copy(wheel.position); g.add(rim);
     }
     for (const x of [-width * 0.33, width * 0.33]) {
@@ -97,6 +108,9 @@ function carModel(data) {
     const brakeMat = new THREE.MeshStandardMaterial({ color: '#a13f3b', emissive: '#f53223', emissiveIntensity: 0 });
     for (const x of [-width * 0.34, width * 0.34]) box(g, 0.34, 0.15, 0.05, x, 0.76, -length / 2 - 0.02, brakeMat);
     g.userData.brakeMat = brakeMat;
+    box(g, width * 0.55, 0.07, 0.05, 0, bus ? 2.14 : 1.49, bus ? -length / 2 - 0.03 : -1.34, brakeMat);
+    for (const x of [-width / 2 - 0.06, width / 2 + 0.06]) box(g, 0.12, 0.16, 0.25, x, bus ? 1.6 : 1.17, length * 0.18, color);
+    for (const x of [-width / 2 - 0.005, width / 2 + 0.005]) for (const z of [-0.6, 0.5]) box(g, 0.025, 0.04, 0.2, x, bus ? 1.2 : 0.96, z, '#b8c7c8');
     box(g, 0.55, 0.16, 0.04, 0, 0.59, length / 2 + 0.035, '#6c858f');
   }
   g.userData.kind = data.kind;
@@ -344,17 +358,22 @@ export class CampusScene {
   render = () => {
     this.animation = requestAnimationFrame(this.render);
     const now = performance.now(), dt = Math.min((now - this.last) / 1000, 0.1); this.last = now; this.frame++;
+    const blend = this.state?.config.paused ? 1 : 1 - Math.exp(-dt * 22);
     for (const mesh of this.personMeshes.values()) {
       const p = mesh.userData.target; if (!p) continue;
-      mesh.position.x = THREE.MathUtils.lerp(mesh.position.x, p.x, 0.32); mesh.position.z = THREE.MathUtils.lerp(mesh.position.z, p.z, 0.32); mesh.rotation.y = p.angle;
-      const swing = Math.sin(p.phase) * 0.47;
+      mesh.position.x = THREE.MathUtils.lerp(mesh.position.x, p.x, blend); mesh.position.z = THREE.MathUtils.lerp(mesh.position.z, p.z, blend); mesh.rotation.y = p.angle;
+      const swing = Math.sin(p.phase) * 0.47 * Math.min(1, Math.hypot(p.vx, p.vz) / 0.4);
       mesh.userData.leftLeg.rotation.x = swing; mesh.userData.rightLeg.rotation.x = -swing; mesh.userData.leftArm.rotation.x = -swing * 0.65; mesh.userData.rightArm.rotation.x = swing * 0.65;
     }
     for (const mesh of this.carMeshes.values()) {
       const p = mesh.userData.target; if (!p) continue;
       if (Math.hypot(mesh.position.x - p.x, mesh.position.z - p.z) > 20) mesh.position.set(p.x, 0.08, p.z);
-      else { mesh.position.x = THREE.MathUtils.lerp(mesh.position.x, p.x, 0.4); mesh.position.z = THREE.MathUtils.lerp(mesh.position.z, p.z, 0.4); }
+      else { mesh.position.x = THREE.MathUtils.lerp(mesh.position.x, p.x, blend); mesh.position.z = THREE.MathUtils.lerp(mesh.position.z, p.z, blend); }
       mesh.rotation.y = p.angle;
+      if (!this.state?.config.paused) for (const wheel of mesh.userData.wheels) {
+        if (wheel.axis === 'y') wheel.mesh.rotateY(p.speed * dt / wheel.radius);
+        else wheel.mesh.rotateZ(p.speed * dt / wheel.radius);
+      }
     }
     for (const device of this.devices.values()) {
       const level = device.lastLevel || 0;
