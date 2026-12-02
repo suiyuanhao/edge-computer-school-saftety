@@ -63,6 +63,25 @@ test('a yielding car reaches zero speed before a stationary pedestrian', () => {
   assert.ok(car.x + VEHICLE_SIZE.car.length / 2 < p.x - personRadius(p));
 });
 
+test('dense after-school streams continue walking after sustained congestion', () => {
+  for (const population of [110, 160]) {
+    const sim = new Simulation(); sim.preset('peak'); sim.configure({ population });
+    let samples = 0, movingTotal = 0, speedTotal = 0;
+    for (let frame = 0; frame < 1800; frame++) {
+      sim.step(0.05);
+      if (frame >= 1200 && frame % 100 === 99) {
+        assertClear(sim, `crowd ${population}`);
+        assert.equal(sim.people.length, population);
+        movingTotal += sim.people.filter(p => Math.hypot(p.vx, p.vz) > 0.15).length;
+        speedTotal += sim.people.reduce((sum, p) => sum + Math.hypot(p.vx, p.vz), 0);
+        samples++;
+      }
+    }
+    assert.ok(movingTotal / (samples * population) > 0.75, `${population}: the crowd became stationary`);
+    assert.ok(speedTotal / (samples * population) > 0.35, `${population}: the crowd barely progressed`);
+  }
+});
+
 test('maximum population survives fast motion, recycling and repeated injections', () => {
   const sim = new Simulation(); sim.reset(42);
   sim.configure({ population: 160, vehicles: 24, timeScale: 4, speed: 50, compliance: 100 });

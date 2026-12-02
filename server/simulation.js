@@ -332,34 +332,74 @@ export class Simulation {
     this.junctionAxis = next?.axis || null; this.junctionUntil = this.time + 8;
   }
   movePerson(p, dx, dz, dt) {
-    const move = (mx, mz) => {
-      let fraction = 1, blocker = null;
-      for (const c of this.cars) {
+    const nearbyPeople = this.people.filter(other => other !== p && Math.hypot(p.x - other.x, p.z - other.z) < 2.5);
+    const nearbyCars = this.cars.filter(c => {
+      const box = vehicleBounds(c);
+      return Math.abs(p.x - c.x) < box.hx + 2 && Math.abs(p.z - c.z) < box.hz + 2;
+    });
+    const fractionFor = (mx, mz) => {
+      let fraction = 1;
+      for (const c of nearbyCars) {
         const box = vehicleBounds(c), r = personRadius(p) + GAP;
-        const t = sweepBox(p, mx, mz, { ...box, hx: box.hx + r, hz: box.hz + r });
-        if (t < fraction) { fraction = t; blocker = c; }
+        fraction = Math.min(fraction, sweepBox(p, mx, mz, { ...box, hx: box.hx + r, hz: box.hz + r }));
       }
-      for (const other of this.people) {
-        if (other === p) continue;
-        const t = sweepCircle(p, mx, mz, other, personRadius(p) + personRadius(other) + 0.04);
-        if (t < fraction) { fraction = t; blocker = other; }
+      for (const other of nearbyPeople) {
+        fraction = Math.min(fraction, sweepCircle(p, mx, mz, other, personRadius(p) + personRadius(other) + 0.04));
       }
-      p.x += mx * fraction; p.z += mz * fraction;
-      return { fraction, blocker };
+      return fraction;
     };
-    const { fraction, blocker } = move(dx, dz);
-    if (fraction < 1 && Math.hypot(dx, dz) > 1e-6) {
-      // Walk around a stopped body; never push either participant through it.
-      const sidestep = p.body.maxSpeed * 0.65 * dt;
-      if (blocker?.kind) {
-        if (blocker.axis === 'x') move(Math.sign(p.x - blocker.x || 1) * sidestep, 0);
-        else move(0, Math.sign(p.z - blocker.z || 1) * sidestep);
-      } else {
-        const length = Math.hypot(dx, dz);
-        move(dz / length * sidestep, -dx / length * sidestep);
+    if (p.body.maxSpeed <= 0) return;
+    const requested = Math.hypot(dx, dz);
+    const directFraction = fractionFor(dx, dz);
+    if (nearbyPeople.length < 2 && nearbyCars.length && requested > 1e-6) {
+      // Preserve the existing single-pedestrian vehicle detour outside crowds.
+      const move = (mx, mz) => { const f = fractionFor(mx, mz); p.x += mx * f; p.z += mz * f; };
+      move(dx, dz);
+      if (directFraction < 1) {
+        const car = nearbyCars.find(c => {
+          const box = vehicleBounds(c), r = personRadius(p) + GAP;
+          return sweepBox(p, dx, dz, { ...box, hx: box.hx + r, hz: box.hz + r }) < 1;
+        });
+        const side = p.body.maxSpeed * 0.65 * dt;
+        if (car?.axis === 'x') move(Math.sign(p.x - car.x || 1) * side, 0);
+        else if (car) move(0, Math.sign(p.z - car.z || 1) * side);
+        move(dx * (1 - directFraction), dz * (1 - directFraction));
       }
-      move(dx * (1 - fraction), dz * (1 - fraction));
+      return;
     }
+    if (directFraction > 0.98 && requested > p.body.maxSpeed * dt * 0.35 && !p.crowdAvoidUntil) {
+      p.x += dx * directFraction; p.z += dz * directFraction; return;
+    }
+    // Keep seeking the next route waypoint even after a blocked frame reset velocity.
+    const target = p.path.current();
+    let tx = target.x - p.x, tz = target.z - p.z;
+    const distance = Math.hypot(tx, tz) || 1;
+    tx /= distance; tz /= distance;
+    const speed = p.body.maxSpeed * (nearbyPeople.length >= 3 ? 0.55 : 0.85);
+    const travel = Math.min(distance, speed * dt);
+    let best = { score: -Infinity, dx: 0, dz: 0 };
+    const preferredSide = p.avoidSide || 1;
+    // Right-hand passing gives opposing streams complementary lanes; retain the
+    // chosen side briefly so agents do not oscillate at the same bottleneck.
+    for (const degrees of [0, 25, -25, 50, -50, 75, -75, 90, -90, 110, -110, 135, -135]) {
+      const angle = degrees * Math.PI / 180;
+      const ux = tx * Math.cos(angle) + tz * Math.sin(angle);
+      const uz = tz * Math.cos(angle) - tx * Math.sin(angle);
+      const fraction = fractionFor(ux * travel, uz * travel);
+      const moved = travel * fraction;
+      if (moved < travel * 0.08) continue;
+      const forward = Math.cos(angle);
+      const sideBonus = Math.sign(degrees) === preferredSide ? 0.1 : 0;
+      const continuity = p.avoidX === undefined ? 0 : (ux * p.avoidX + uz * p.avoidZ) * 0.25;
+      const score = fraction * (0.9 + forward * 0.8 + sideBonus + continuity);
+      if (score > best.score) best = { score, dx: ux * moved, dz: uz * moved, ux, uz, degrees };
+    }
+    p.x += best.dx; p.z += best.dz;
+    if (best.score > -Infinity) {
+      p.avoidX = best.ux; p.avoidZ = best.uz;
+      if (best.degrees) { p.avoidSide = Math.sign(best.degrees); p.crowdAvoidUntil = this.time + 1.5; }
+    }
+    if (p.crowdAvoidUntil < this.time && directFraction > 0.98) p.crowdAvoidUntil = null;
   }
   advance(dt) {
     this.time += dt;
@@ -375,6 +415,10 @@ export class Simulation {
     }
     for (let i = this.people.length - 1; i >= 0; i--) {
       const p = this.people[i]; const prevX = p.x, prevZ = p.z;
+      // Intermediate waypoints describe a passage, not a single-file destination.
+      // Let a crowded stream round the corner without converging on one point.
+      const waypoint = p.path.current();
+      if (!p.path.finished() && p.body.neighbors.length >= 2 && Math.hypot(p.x - waypoint.x, p.z - waypoint.z) < 2.2) p.path.advance();
       p.body.update(dt);
       this.movePerson(p, p.body.position.x - prevX, p.body.position.z - prevZ, dt);
       p.body.position.set(p.x, 0, p.z);
