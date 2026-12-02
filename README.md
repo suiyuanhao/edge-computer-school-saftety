@@ -25,7 +25,7 @@ npm.cmd run dev
 
 ## 预警声音与验收
 
-预警声音区分由熊煜琪（GitHub：[@xiaoxiong999](https://github.com/xiaoxiong999)）完成；实现位于 `src/alert-sounds.js`，界面接入位于 `src/main.jsx`。
+预警声音区分的实现位于 `src/alert-sounds.js`，界面接入位于 `src/main.jsx`。
 
 | 状态 | 提示方式 | 用途 |
 | --- | --- | --- |
