@@ -8,6 +8,10 @@ export const VEHICLE_SIZE = {
 export const personRadius = p => 0.4 * (p.height || 1);
 export function vehicleBounds(c) {
   const { length, width } = VEHICLE_SIZE[c.kind] || VEHICLE_SIZE.car;
+  if (c.turnPath) {
+    const sin = Math.abs(Math.sin(c.angle)), cos = Math.abs(Math.cos(c.angle));
+    return { x: c.x, z: c.z, hx: (length * sin + width * cos) / 2, hz: (length * cos + width * sin) / 2 };
+  }
   const horizontal = c.axis ? c.axis === 'x' : Math.abs(Math.sin(c.angle || 0)) > 0.5;
   return { x: c.x, z: c.z, hx: (horizontal ? length : width) / 2, hz: (horizontal ? width : length) / 2 };
 }

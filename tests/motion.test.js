@@ -149,3 +149,17 @@ test('a forced vehicle spawn fails instead of drifting beyond the road', () => {
   assert.equal(sim.cars.length, 0);
   assert.ok(checks <= 9, `entry search should stay local; checked ${checks} positions`);
 });
+
+test('simultaneous special scenarios preserve body separation in background traffic at 4x speed', () => {
+  for (const seed of [2026, 42]) {
+    const sim = new Simulation(); sim.reset(seed);
+    sim.configure({ timeScale: 4, speed: 50, scenarios: {
+      highSpeedMotorcycle: true, ghostProbe: true, sharpTurn: true, blindSpot: true,
+    } });
+    for (let frame = 0; frame < 200; frame++) {
+      sim.step(0.08); assertClear(sim, `special scenarios seed ${seed}`);
+    }
+    assert.ok(sim.events.some(e => e.detail === '急转弯'));
+    assert.ok(sim.events.some(e => e.detail === '高速摩托'));
+  }
+});

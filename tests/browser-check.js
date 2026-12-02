@@ -34,14 +34,16 @@ await page.waitForTimeout(500);
 await page.screenshot({ path: 'artifacts/rain.png', fullPage: true });
 await page.getByRole('button', { name: '日常通行', exact: true }).click();
 await page.getByRole('switch', { name: '高速摩托 35-45 km/h', exact: true }).check();
-await page.getByRole('switch', { name: '鬼探头 · 遮挡后横穿', exact: true }).check();
+await page.getByRole('switch', { name: '鬼探头 · 行人突然变向', exact: true }).check();
 await page.getByRole('switch', { name: '车辆急转弯', exact: true }).check();
 await page.getByRole('switch', { name: '转角视野盲区', exact: true }).check();
 await page.waitForFunction(() => Object.values(window.__campusState.config.scenarios).every(Boolean));
-await page.waitForFunction(() => window.__campusState.cars.some(c => c.scenario === 'highSpeedMotorcycle') && window.__campusState.people.some(p => p.scenario === 'ghostProbe') && window.__campusState.cars.some(c => c.scenario === 'sharpTurn'), null, { timeout: 15000 });
+// Completed scenarios now leave the road; their lifetimes need not overlap.
+// The dedicated scenarios.browser.js checks the rendered actors and each phase.
+await page.waitForFunction(() => ['高速摩托', '鬼探头', '急转弯'].every(name => window.__campusState.events.some(e => e.title === '特殊交通事件进入路口' && e.detail === name)), null, { timeout: 30000 });
 await page.screenshot({ path: 'artifacts/special-scenarios.png', fullPage: true });
 await page.getByRole('switch', { name: '高速摩托 35-45 km/h', exact: true }).uncheck();
-await page.getByRole('switch', { name: '鬼探头 · 遮挡后横穿', exact: true }).uncheck();
+await page.getByRole('switch', { name: '鬼探头 · 行人突然变向', exact: true }).uncheck();
 await page.getByRole('switch', { name: '车辆急转弯', exact: true }).uncheck();
 await page.getByRole('switch', { name: '转角视野盲区', exact: true }).uncheck();
 await page.waitForFunction(() => Object.values(window.__campusState.config.scenarios).every(enabled => !enabled));

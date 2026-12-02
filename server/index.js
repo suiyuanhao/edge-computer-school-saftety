@@ -91,6 +91,7 @@ app.post('/api/action', (req, res) => {
   switch (type) {
     case 'config': sim.configure(data.patch || {}); break;
     case 'preset': sim.preset(data.name); break;
+    case 'scenario': error = sim.demonstrateScenario(data.key, data.direction ?? null); break;
     case 'inject': sim.inject(data.deviceId); break;
     case 'network': if (d) { d.online = !!data.online; sim.addEvent('network', d.online ? '5G 上行已恢复' : '5G 上行已断开', d.online ? '本地缓存等待补传' : '本地识别与预警继续', d.id);
       if (d.online && d.pendingCandidate) { const c = d.pendingCandidate; d.pendingCandidate = null; sim.activatePolicy(d.id, c); }
