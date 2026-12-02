@@ -35,7 +35,7 @@ function Sparkline({ values = [], color = '#17917e', threshold }) {
   const d = data.map((v, i) => `${i ? 'L' : 'M'}${(i / Math.max(data.length - 1, 1) * 240).toFixed(1)},${(49 - Math.max(0, Math.min(7, v)) / 7 * 43).toFixed(1)}`).join(' ');
   return <svg className="sparkline" viewBox="0 0 240 54" preserveAspectRatio="none" role="img" aria-label="近 40 秒 TTC 趋势"><path d="M0 49 H240 M0 27 H240 M0 6 H240" stroke="#e4e9e7" strokeWidth="0.7" fill="none" />{threshold && <line x1="0" x2="240" y1={49 - threshold / 7 * 43} y2={49 - threshold / 7 * 43} stroke="#dc9b46" strokeDasharray="3 4" strokeWidth="0.7" />}<path d={d} fill="none" stroke={color} strokeWidth="1.7" vectorEffect="non-scaling-stroke" /></svg>;
 }
-function Scene({ state, selected, onSelect, view, sceneRef }) {
+function Scene({ state, selected, onSelect, view, observerId, sceneRef }) {
   const host = useRef();
   const callback = useRef(onSelect); callback.current = onSelect;
   useEffect(() => {
@@ -44,13 +44,16 @@ function Scene({ state, selected, onSelect, view, sceneRef }) {
     return () => { sceneRef.current?.dispose(); sceneRef.current = null; };
   }, []);
   useEffect(() => { if (state) sceneRef.current?.update(state); }, [state]);
-  useEffect(() => { sceneRef.current?.setView(view); }, [view]);
+  useEffect(() => {
+    if (view === 'follow' || view === 'firstPerson') sceneRef.current?.setObserver(observerId, view);
+    else sceneRef.current?.setView(view);
+  }, [view, observerId]);
   return <div className="scene-host" ref={host} />;
 }
 
 function App() {
   const [state, setState] = useState(null), [connected, setConnected] = useState(false), [tab, setTab] = useState('scene');
-  const [selected, setSelected] = useState('E01'), [view, setView] = useState('overview'), [toast, setToast] = useState(null);
+  const [selected, setSelected] = useState('E01'), [view, setView] = useState('overview'), [observerId, setObserverId] = useState(null), [toast, setToast] = useState(null);
   const [template, setTemplate] = useState('normal'), [draft, setDraft] = useState({ ...TEMPLATE.normal });
   const [sound, setSound] = useState(false), [showAbout, setShowAbout] = useState(false), [logFilter, setLogFilter] = useState('all');
   const sceneRef = useRef(), audio = useRef(), player = useRef(), soundRouter = useRef(new AlertSoundRouter()), latest = useRef(null);
@@ -136,11 +139,37 @@ function App() {
   const activeAlert = devices.filter(d => d.level > 0 || d.waitingVehicle).sort((a, b) => (a.ttc ?? Infinity) - (b.ttc ?? Infinity))[0];
   const alertPair = activeAlert?.lastPair?.split('/') || (activeAlert?.waitingVehicle ? [activeAlert.waitingVehicle.personId, activeAlert.waitingVehicle.vehicleId] : []);
   const alertVehicle = state?.cars.find(c => c.id === alertPair[1]);
+  const entities = [...(state?.people || []), ...(state?.cars || [])];
+  const entitiesById = new globalThis.Map(entities.map(entity => [entity.id, entity]));
+  const alertEntities = alertPair.map(id => entitiesById.get(id)).filter(Boolean);
+  const demoEntities = entities.filter(entity => entity.scenario && entity.scenario !== 'manual');
+  const priorityIds = new Set([...alertEntities, ...demoEntities].map(entity => entity.id));
+  const observerOptions = [
+    { label: '当前预警目标', items: alertEntities },
+    { label: '演示场景目标', items: demoEntities.filter(entity => !alertEntities.some(alertEntity => alertEntity.id === entity.id)) },
+    { label: '全部场景目标', items: entities.filter(entity => !priorityIds.has(entity.id)) },
+  ].filter(group => group.items.length);
+  const observerEntity = observerId ? entitiesById.get(observerId) : null;
   const events = state?.events || [];
   const visibleEvents = events.filter(e => logFilter === 'all' || e.type === logFilter);
   const canApply = Number(draft.warning) > Number(draft.emergency) && draft.warning >= 4 && draft.warning <= 7 && draft.emergency >= 2 && draft.emergency <= 4 && draft.crowd >= 3 && draft.crowd <= 20 && draft.cooldown >= 1 && draft.cooldown <= 10;
   const field = (key, value) => setDraft(d => ({ ...d, [key]: Number(value) }));
   const downloadCapture = () => { const url = sceneRef.current?.capture(); if (url) { const a = document.createElement('a'); a.href = url; a.download = `campus-${Math.floor(state?.time || 0)}s.png`; a.click(); notice('场景快照已导出'); } };
+  const observe = mode => {
+    const targetId = observerId || alertEntities[0]?.id || demoEntities[0]?.id || entities[0]?.id;
+    if (!targetId) { notice('当前场景没有可观察的人或车辆', true); return; }
+    setObserverId(targetId); setView(mode);
+  };
+  const exitObserver = () => { setObserverId(null); setView('overview'); };
+  const sceneSelect = target => {
+    if (target.type === 'entity') { setObserverId(target.id); setView('follow'); }
+    else setSelected(target.id);
+  };
+  useEffect(() => {
+    if (observerId && state && !entitiesById.has(observerId)) {
+      setObserverId(null); setView('overview'); notice('观察目标已离开场景，已返回全景');
+    }
+  }, [state?.people, state?.cars, observerId]);
 
   return <div className="app-shell">
     <header className="app-header">
@@ -213,8 +242,8 @@ function App() {
 
       <main className="main-stage">
         <div className="metric-bar"><div><Users size={16} /><span>场景行人</span><strong>{state?.people.length || 0}<small>人</small></strong></div><div><Route size={16} /><span>场景车辆</span><strong>{state?.cars.length || 0}<small>辆</small></strong></div><div><Radio size={16} /><span>边缘在线</span><strong>{devices.filter(d => d.online).length}<small>/ 3</small></strong></div><div className={alerts ? 'alert-metric' : ''}><Activity size={16} /><span>最小 TTC</span><strong>{Number.isFinite(minTtc) ? minTtc.toFixed(1) : '—'}<small>s</small></strong></div></div>
-        <div className="viewport">
-          <Scene state={state} selected={selected} onSelect={select} view={view} sceneRef={sceneRef} />
+        <div className={`viewport ${view === 'firstPerson' ? 'is-first-person' : ''}`} data-camera-mode={view} data-observer-id={observerId || ''}>
+          <Scene state={state} selected={selected} onSelect={sceneSelect} view={view} observerId={observerId} sceneRef={sceneRef} />
           <div className="scene-caption"><span className="tag scene-live"><i />{config.paused ? '已暂停' : '实时仿真'}</span><div><h1>综合教学楼路口</h1><span>明理路 × 知行路</span></div></div>
           {activeAlert && <div className={`risk-banner level-${activeAlert.level}`} role="status">
             <span className="risk-banner-icon">{activeAlert.level === 2 ? '!' : '↗'}</span>
@@ -222,6 +251,19 @@ function App() {
             <b>{activeAlert.ttc === null ? '停让中' : `${activeAlert.ttc.toFixed(1)}s`}</b>
           </div>}
           <div className="view-tools"><IconButton icon={Map} label="路口全景" active={view === 'overview'} onClick={() => setView('overview')} /><IconButton icon={Layers3} label="俯视视角" active={view === 'top'} onClick={() => setView('top')} /><IconButton icon={Eye} label="行人视角" active={view === 'street'} onClick={() => setView('street')} /><span /><IconButton icon={Focus} label="聚焦所选边缘设备" onClick={() => setView(selected)} /><IconButton icon={Camera} label="场景快照" onClick={downloadCapture} /></div>
+          <div className="observer-tools">
+            <label className="observer-select"><span>观察对象</span><select aria-label="观察对象" value={observerId || ''} onChange={e => e.target.value ? setObserverId(e.target.value) : exitObserver()}>
+              <option value="">选择人或车</option>
+              {observerOptions.map(group => <optgroup key={group.label} label={group.label}>{group.items.map(entity => <option key={entity.id} value={entity.id}>{entity.scenario ? '演示 · ' : ''}{entity.id} · {entity.kind ? ({ bike: '自行车', motorcycle: '摩托车', car: '汽车', bus: '巴士' }[entity.kind] || '车辆') : '行人'}</option>)}</optgroup>)}
+            </select></label>
+            <IconButton icon={Focus} label="跟随观察目标" active={view === 'follow'} onClick={() => observe('follow')} />
+            <IconButton icon={Eye} label="第一人称视角" active={view === 'firstPerson'} onClick={() => observe('firstPerson')} />
+            {(view === 'follow' || view === 'firstPerson') && <IconButton icon={X} label="返回全景" onClick={exitObserver} />}
+          </div>
+          {view === 'firstPerson' && observerEntity && <div className={`observer-overlay ${observerEntity.kind ? 'observer-vehicle' : 'observer-person'}`} aria-hidden="true">
+            <span>{observerEntity.id} · {observerEntity.kind ? '第一人称驾驶视角' : '第一人称行人视角'}</span>
+            {observerEntity.kind === 'car' || observerEntity.kind === 'bus' ? <div className="car-cockpit"><i /><b /></div> : observerEntity.kind ? <div className="bike-handlebar"><i /><b /></div> : null}
+          </div>}
           {!state && <div className="loading-scene"><LoaderCircle size={25} className="spin" /><span>连接仿真引擎</span></div>}
           <div className="scene-legend"><span><i style={{ background: '#279e8d' }} />出口 E01</span><span><i style={{ background: '#4586d4' }} />交汇 E02</span><span><i style={{ background: '#b88a42' }} />转角 E03</span></div>
           <div className="playback"><IconButton icon={config.paused ? Play : Pause} label={config.paused ? '继续仿真' : '暂停仿真'} onClick={() => configChange({ paused: !config.paused })} /><span className="timecode">{formatTime(state?.time || 0)}</span><div className="speed-buttons">{[0.5, 1, 2, 4].map(n => <button key={n} className={config.timeScale === n ? 'chosen' : ''} onClick={() => configChange({ timeScale: n })}>{n}×</button>)}</div><span className="toolbar-divider" /><IconButton icon={RotateCcw} label="重置固定种子 2026" onClick={() => { act('reset', { seed: 2026 }); notice('已重置，随机种子 2026'); }} /><IconButton icon={sound ? Volume2 : VolumeX} label={sound ? '关闭提示音' : '开启提示音'} active={sound} onClick={toggleSound} /></div>

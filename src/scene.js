@@ -155,6 +155,7 @@ function releaseEntity(group) {
 export class CampusScene {
   constructor(host, onSelect) {
     this.host = host; this.onSelect = onSelect; this.personMeshes = new Map(); this.carMeshes = new Map(); this.devices = new Map(); this.trails = new Map();
+    this.observerId = null; this.observerMode = null;
     this.scene = new THREE.Scene(); this.scene.background = new THREE.Color('#cbdce3');
     this.scene.fog = new THREE.Fog('#cbdce3', 100, 240);
     this.camera = new THREE.PerspectiveCamera(43, 1, 0.1, 350); this.camera.position.set(55, 51, 70);
@@ -180,8 +181,15 @@ export class CampusScene {
       if (!this.pointerDown || Math.hypot(e.clientX - this.pointerDown[0], e.clientY - this.pointerDown[1]) > 5) return;
       const rect = this.renderer.domElement.getBoundingClientRect(); const mouse = new THREE.Vector2((e.clientX - rect.left) / rect.width * 2 - 1, -(e.clientY - rect.top) / rect.height * 2 + 1);
       const ray = new THREE.Raycaster(); ray.setFromCamera(mouse, this.camera);
-      const hits = ray.intersectObjects([...this.devices.values()].map(d => d.group), true);
-      if (hits.length) { let obj = hits[0].object; while (obj && !obj.userData.deviceId) obj = obj.parent; if (obj) this.onSelect(obj.userData.deviceId); }
+      const targets = [...this.devices.values()].map(d => d.group);
+      const entities = [...this.personMeshes.values(), ...this.carMeshes.values()];
+      const hits = ray.intersectObjects([...targets, ...entities], true);
+      if (hits.length) {
+        let obj = hits[0].object;
+        while (obj && !obj.userData.deviceId && !obj.userData.entityId) obj = obj.parent;
+        if (obj?.userData.entityId) this.onSelect({ type: 'entity', id: obj.userData.entityId });
+        else if (obj?.userData.deviceId) this.onSelect({ type: 'device', id: obj.userData.deviceId });
+      }
     };
     this.renderer.domElement.addEventListener('pointerdown', this.handleDown); this.renderer.domElement.addEventListener('pointerup', this.handleUp);
     this.last = performance.now(); this.frame = 0; this.render();
@@ -288,8 +296,15 @@ export class CampusScene {
   setView(view) {
     const views = { turnDemo: [[34, 18, 25], [18, 0, 3.8]], overview: [[55, 51, 70], [0, 0, -1]], street: [[-27, 8, 30], [-8, 2, -3]], top: [[0, 100, 0.2], [0, 0, 0]],
       E01: [[6, 20, 26], [-10, 0, 1]], E02: [[45, 24, 31], [21, 0, 4]], E03: [[42, 20, 38], [23, 0, 18]] };
+    this.observerId = null; this.observerMode = null; this.controls.enabled = true;
+    delete window.__campusView;
     const entry = views[view] || views.overview;
     this.targetPosition = new THREE.Vector3(...entry[0]); this.targetLook = new THREE.Vector3(...entry[1]);
+  }
+  setObserver(id, mode) {
+    if (!id || !['follow', 'firstPerson'].includes(mode)) return;
+    this.observerId = id; this.observerMode = mode; this.targetPosition = null; this.controls.enabled = false;
+    if (mode === 'firstPerson') for (const device of this.devices.values()) device.prediction.visible = false;
   }
   update(state) {
     this.state = state; const ids = new Set(state.people.map(p => p.id));
@@ -297,7 +312,7 @@ export class CampusScene {
     for (const p of state.people) {
       let mesh = this.personMeshes.get(p.id);
       if (!mesh) { mesh = personModel(p); mesh.position.set(p.x, 0.15, p.z); this.scene.add(mesh); this.personMeshes.set(p.id, mesh); }
-      mesh.userData.target = p; mesh.userData.umbrella.visible = p.umbrella;
+      mesh.userData.target = p; mesh.userData.entityId = p.id; mesh.userData.entityKind = 'person'; mesh.userData.umbrella.visible = p.umbrella;
       scenarioAnnotation(mesh, p);
     }
     const cars = new Set(state.cars.map(c => c.id));
@@ -305,7 +320,7 @@ export class CampusScene {
     for (const c of state.cars) {
       let mesh = this.carMeshes.get(c.id);
       if (!mesh) { mesh = carModel(c); mesh.position.set(c.x, 0.08, c.z); this.scene.add(mesh); this.carMeshes.set(c.id, mesh); }
-      mesh.userData.target = c;
+      mesh.userData.target = c; mesh.userData.entityId = c.id; mesh.userData.entityKind = c.kind;
       scenarioAnnotation(mesh, c);
       if (mesh.userData.brakeMat) mesh.userData.brakeMat.emissiveIntensity = c.brake ? 2 : 0.1;
     }
@@ -329,7 +344,7 @@ export class CampusScene {
       const conflict = d.conflict;
       const person = conflict && state.people.find(p => p.id === conflict.personId);
       const car = conflict && state.cars.find(c => c.id === conflict.vehicleId);
-      m.prediction.visible = Boolean(state.config.trajectories && d.level > 0 && person && car && d.ttc !== null);
+      m.prediction.visible = Boolean(this.observerMode !== 'firstPerson' && state.config.trajectories && d.level > 0 && person && car && d.ttc !== null);
       if (m.prediction.visible) {
         const horizon = Math.min(6, Math.max(1, d.ttc));
         [person, car].forEach((entity, i) => {
@@ -423,12 +438,37 @@ export class CampusScene {
       const positions = this.rainGeo.attributes.position.array;
       for (let i = 0; i < positions.length; i += 6) { positions[i + 1] -= dt * 19; positions[i + 4] -= dt * 19; if (positions[i + 1] < 0) { positions[i + 1] += 32; positions[i + 4] += 32; } } this.rainGeo.attributes.position.needsUpdate = true;
     }
-    if (this.targetPosition) { this.camera.position.lerp(this.targetPosition, 0.09); this.controls.target.lerp(this.targetLook, 0.09); if (this.camera.position.distanceTo(this.targetPosition) < 0.02) this.targetPosition = null; }
-    this.controls.update(); this.renderer.render(this.scene, this.camera);
+    if (this.observerMode && this.observerId) {
+      const mesh = this.personMeshes.get(this.observerId) || this.carMeshes.get(this.observerId);
+      const entity = mesh?.userData.target;
+      if (mesh && entity) {
+        const forward = new THREE.Vector3(Math.sin(mesh.rotation.y), 0, Math.cos(mesh.rotation.y));
+        const person = mesh.userData.entityKind === 'person';
+        const firstPerson = this.observerMode === 'firstPerson';
+        const eyeHeight = person ? 1.62 * (entity.height || 1) : entity.kind === 'bike' || entity.kind === 'motorcycle' ? 1.73 : 1.42;
+        const forwardOffset = person ? 0.3 : entity.kind === 'bike' || entity.kind === 'motorcycle' ? 0.62 : 1.08;
+        const origin = new THREE.Vector3(mesh.position.x, mesh.position.y, mesh.position.z);
+        const desired = firstPerson
+          ? origin.clone().addScaledVector(forward, forwardOffset).add(new THREE.Vector3(0, eyeHeight, 0))
+          : origin.clone().addScaledVector(forward, -6.2).add(new THREE.Vector3(0, 3.3, 0));
+        const look = origin.clone().addScaledVector(forward, firstPerson ? 12 : 3.5)
+          .add(new THREE.Vector3(0, firstPerson ? eyeHeight - 0.16 : eyeHeight * 0.72, 0));
+        this.camera.position.lerp(desired, 1 - Math.exp(-dt * (firstPerson ? 10 : 5)));
+        this.controls.target.copy(look); this.camera.lookAt(look);
+        window.__campusView = { mode: this.observerMode, targetId: this.observerId,
+          position: this.camera.position.toArray(), forward: forward.toArray() };
+      }
+    } else if (this.targetPosition) {
+      this.camera.position.lerp(this.targetPosition, 0.09); this.controls.target.lerp(this.targetLook, 0.09);
+      if (this.camera.position.distanceTo(this.targetPosition) < 0.02) this.targetPosition = null;
+      this.controls.update();
+    } else this.controls.update();
+    this.renderer.render(this.scene, this.camera);
     if (this.frame % 60 === 0) window.__campusRender = { frame: this.frame, people: this.personMeshes.size, vehicles: this.carMeshes.size, calls: this.renderer.info.render.calls, triangles: this.renderer.info.render.triangles, canvasWidth: this.renderer.domElement.width, canvasHeight: this.renderer.domElement.height };
   };
   capture() { return this.renderer.domElement.toDataURL('image/png'); }
   dispose() {
+    delete window.__campusView;
     cancelAnimationFrame(this.animation); this.resizeObserver.disconnect(); this.controls.dispose();
     this.renderer.domElement.removeEventListener('pointerdown', this.handleDown); this.renderer.domElement.removeEventListener('pointerup', this.handleUp);
     this.scene.traverse(o => { if (o.geometry && !Object.values(geo).includes(o.geometry)) o.geometry.dispose(); });

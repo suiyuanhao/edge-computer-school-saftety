@@ -42,13 +42,33 @@ try {
     const pixels = ctx.getImageData(0, 0, 100, 100).data, colors = new Set();
     for (let i = 0; i < pixels.length; i += 4) colors.add(`${pixels[i] >> 4}/${pixels[i + 1] >> 4}/${pixels[i + 2] >> 4}`);
     return { centerOffset: Math.abs(box.x + box.width / 2 - viewport.x - viewport.width / 2), colors: colors.size,
-      prediction: window.__campusState.devices[0].conflict, cars: window.__campusState.cars.map(c => ({ id: c.id, vx: c.vx, vz: c.vz })) };
+      prediction: window.__campusState.devices[0].conflict, waitingVehicle: window.__campusState.devices[0].waitingVehicle,
+      cars: window.__campusState.cars.map(c => ({ id: c.id, vx: c.vx, vz: c.vz })) };
   });
   assert.ok(metrics.centerOffset < 2, 'the banner must keep its centered position');
   assert.ok(metrics.colors > 25, 'the canvas must contain a rendered 3D scene');
-  assert.ok(metrics.prediction && metrics.cars.every(c => Number.isFinite(c.vx) && Number.isFinite(c.vz)));
+  assert.ok((metrics.prediction || metrics.waitingVehicle) && metrics.cars.every(c => Number.isFinite(c.vx) && Number.isFinite(c.vz)));
   await page.screenshot({ path: 'artifacts/integrated-warning-desktop.png', fullPage: true });
   result.checks.push({ name: 'original warning presentation and prediction data', ...metrics });
+
+  const personId = metrics.prediction?.personId || metrics.waitingVehicle.personId;
+  const vehicleId = metrics.prediction?.vehicleId || metrics.waitingVehicle.vehicleId;
+  await page.getByLabel('观察对象').selectOption(personId);
+  await page.getByRole('button', { name: '跟随观察目标' }).click();
+  await page.waitForFunction(id => document.querySelector('.viewport')?.dataset.cameraMode === 'follow'
+    && document.querySelector('.viewport')?.dataset.observerId === id, personId);
+  await page.getByRole('button', { name: '第一人称视角' }).click();
+  await page.waitForFunction(id => window.__campusView?.mode === 'firstPerson' && window.__campusView.targetId === id,
+    personId);
+  assert.ok(await page.locator('.observer-person').isVisible(), 'person first-person view should show its observer label');
+  await page.screenshot({ path: 'artifacts/first-person-pedestrian.png' });
+  await page.getByLabel('观察对象').selectOption(vehicleId);
+  await page.waitForFunction(id => window.__campusView?.targetId === id, vehicleId);
+  assert.ok(await page.locator('.car-cockpit').isVisible(), 'car first-person view should show the cockpit foreground');
+  await page.screenshot({ path: 'artifacts/first-person-car.png' });
+  await page.getByRole('button', { name: '返回全景' }).click();
+  await page.waitForFunction(() => document.querySelector('.viewport')?.dataset.cameraMode === 'overview');
+  result.checks.push({ name: 'selectable follow, person/vehicle first-person, return to overview', passed: true });
 
   await action('config', { patch: { paused: false } });
   const generation = (await action('upload')).devices[0].seenGeneration;
@@ -88,6 +108,12 @@ try {
   await mobile.waitForTimeout(2000);
   assert.ok(await mobile.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   assert.equal(await mobile.locator('.scene-alert,.stop-summary').count(), 0);
+  const mobileTarget = await mobile.evaluate(() => window.__campusState.people[0]?.id || window.__campusState.cars[0]?.id);
+  await mobile.getByLabel('观察对象').selectOption(mobileTarget);
+  await mobile.getByRole('button', { name: '第一人称视角' }).click();
+  await mobile.waitForFunction(id => window.__campusView?.mode === 'firstPerson' && window.__campusView.targetId === id, mobileTarget);
+  assert.ok(await mobile.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'Mobile observer controls must not overflow');
+  await mobile.screenshot({ path: 'artifacts/first-person-mobile.png', fullPage: true });
   await mobile.screenshot({ path: 'artifacts/integrated-mobile.png', fullPage: true });
   result.checks.push({ name: 'mobile layout', passed: true });
   await mobile.request.post(`${base}/api/action`, { data: { type: 'reset', seed: 2026 } });
