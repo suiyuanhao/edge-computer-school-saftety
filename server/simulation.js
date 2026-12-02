@@ -1,5 +1,6 @@
 import seedrandom from 'seedrandom';
 import { Vehicle, Path, FollowPathBehavior, OnPathBehavior, SeparationBehavior, Vector3 } from 'yuka';
+import { SHARP_TURN, sharpTurnPose, ghostTurnPlan } from '../shared/traffic-scenarios.js';
 import { personRadius, vehicleBounds, boxesOverlap, sweepBox, sweepCircle } from '../shared/geometry.js';
 
 const JUNCTION = { x: 22.5, z: 4.2, hx: 6, hz: 7.3 };
@@ -79,7 +80,7 @@ export class Simulation {
     this.config = { ...DEFAULT_CONFIG, seed, scenarios: { ...DEFAULT_CONFIG.scenarios } };
     this.rng = seedrandom(String(seed));
     this.time = 0; this.seq = 0; this.people = []; this.cars = []; this.events = []; this.history = []; this.lastHistory = null;
-    this.junctionAxis = null; this.junctionUntil = 0;
+    this.junctionAxis = null; this.junctionUntil = 0; this.junctionPriorityId = null; this.ghostTurnCount = 0;
     this.scenarioSchedule = Object.fromEntries(Object.keys(SPECIAL_SCENARIOS).map(key => [key, Infinity]));
     this.devices = DEVICE_INFO.map(d => ({ ...d, online: true, camera: true, level: 0,
       ttc: null, people: 0, cars: 0, minDistance: null, activeVersion: 'P1', desiredVersion: 'P1',
@@ -252,7 +253,7 @@ export class Simulation {
     this.config.vehicles = this.cars.filter(c => !c.injected && !c.scenario).length;
     this.addEvent('test', '注入人车交会', '不礼让来车 · 固定冲突路线', d.id);
   }
-  injectScenario(key) {
+  injectScenario(key, turnDirection = null) {
     if (!this.config.scenarios[key]) return null;
     let actor = null;
     if (key === 'highSpeedMotorcycle') {
@@ -260,26 +261,29 @@ export class Simulation {
       actor = this.makeCar({ kind: 'motorcycle', x: 24.5, z: -32, axis: 'z', direction: 1, speed,
         factor: speed / Math.max(this.config.speed / 3.6, 0.1), reckless: true, injected: true, scenario: key, angle: 0 });
     } else if (key === 'ghostProbe') {
-      actor = this.makePerson(0, [[17, 4.2], [29, 4.2], [34, 4.2]]);
-      if (!actor) return null;
-      actor.scenario = key; actor.body.maxSpeed = 1.8; actor.body.velocity.set(1.8, 0, 0);
-      const speed = 6.7;
-      const vehicle = this.makeCar({ x: 24.5, z: -22, axis: 'z', direction: 1, speed,
-        factor: speed / Math.max(this.config.speed / 3.6, 0.1), reckless: true, injected: true, scenario: key, angle: 0 });
-      if (!vehicle) { this.people = this.people.filter(person => person !== actor); return null; }
+      const direction = turnDirection || (this.ghostTurnCount % 2 === 0 ? 'right' : 'left');
+      const plan = ghostTurnPlan(direction);
+      actor = this.makePerson(0, plan.route);
+      const speed = plan.car.speed;
+      const vehicle = actor && this.makeCar({ ...plan.car, kind: 'car',
+        factor: speed / Math.max(this.config.speed / 3.6, 0.1), reckless: true, injected: true,
+        scenario: key, scenarioPhase: 'approach', color: 4 });
+      if (!actor || !vehicle || Math.abs(actor.x - plan.route[0][0]) > 0.1 || Math.abs(vehicle.x - plan.car.x) > 1.3) {
+        this.people = this.people.filter(person => person !== actor);
+        this.cars = this.cars.filter(car => car !== vehicle);
+        return null;
+      }
+      actor.scenario = key; actor.scenarioPhase = 'approach'; actor.turnDirection = direction;
+      actor.ghostLeg = 1; actor.body.maxSpeed = 1.8; actor.body.velocity.set(1.8, 0, 0);
+      actor.angle = Math.PI / 2; actor.approachingCarId = vehicle.id;
+      this.ghostTurnCount++;
     } else if (key === 'sharpTurn') {
       const speed = 7;
-      actor = this.makeCar({ x: -38, z: 2.1, axis: 'x', direction: 1, speed,
-        factor: speed / Math.max(this.config.speed / 3.6, 0.1), reckless: false, injected: true, scenario: key, angle: Math.PI / 2 });
+      actor = this.makeCar({ kind: 'car', x: SHARP_TURN.startX, z: SHARP_TURN.startZ, axis: 'x', direction: 1, speed,
+        factor: speed / Math.max(this.config.speed / 3.6, 0.1), reckless: true, injected: true, scenario: key, angle: Math.PI / 2, color: 4 });
       if (actor) {
-        const [p0, p1, p2, p3] = [[18, 2.1], [22, 2.1], [24.5, 5], [24.5, 11]];
-        actor.turnRoute = [];
-        for (let i = 1; i <= 12; i++) {
-          const t = i / 12, u = 1 - t;
-          actor.turnRoute.push([u ** 3 * p0[0] + 3 * u * u * t * p1[0] + 3 * u * t * t * p2[0] + t ** 3 * p3[0],
-            u ** 3 * p0[1] + 3 * u * u * t * p1[1] + 3 * u * t * t * p2[1] + t ** 3 * p3[1]]);
-        }
-        actor.turnRoute.push([24.5, 28]); actor.turnSegment = 0;
+        actor.turnPath = true; actor.turnDistance = actor.x - SHARP_TURN.startX;
+        actor.scenarioPhase = 'approach';
       }
     } else if (key === 'blindSpot') {
       this.addEvent('test', '盲区视野压力已启用', `E03 可见距离 ${Math.max(4.5, 15 - this.config.obstruction * 0.11).toFixed(1)}m`, 'E03');
@@ -288,6 +292,20 @@ export class Simulation {
     if (!actor) return null;
     this.addEvent('test', '特殊交通事件进入路口', SPECIAL_SCENARIOS[key].name, key === 'ghostProbe' || key === 'sharpTurn' ? 'E02' : 'E03');
     return actor;
+  }
+  demonstrateScenario(key, turnDirection = null) {
+    if (!['highSpeedMotorcycle', 'ghostProbe', 'sharpTurn'].includes(key)) return '未知演示场景';
+    if (turnDirection !== null && !['left', 'right'].includes(turnDirection)) return '转向必须为左转或右转';
+    if (this.cars.some(c => c.scenario === key) || this.people.some(p => p.scenario === key)) return '该场景正在演示，请等待本轮结束';
+    // A one-shot demonstration does not turn on the periodic scenario switch.
+    const enabled = this.config.scenarios[key];
+    this.config.scenarios[key] = true;
+    const actor = this.injectScenario(key, turnDirection);
+    this.config.scenarios[key] = enabled;
+    if (!actor) return '入口被占用，请稍后重试';
+    this.config.paused = false;
+    if (enabled) this.scenarioSchedule[key] = this.time + SPECIAL_SCENARIOS[key].repeat;
+    return null;
   }
   activatePolicy(id, candidate) {
     const d = this.devices.find(d => d.id === id);
@@ -322,10 +340,25 @@ export class Simulation {
     const edge = JUNCTION[c.axis] - c.direction * (c.axis === 'x' ? JUNCTION.hx : JUNCTION.hz);
     return (edge - c[c.axis]) * c.direction - half;
   }
+  mustYieldJunction(c) {
+    const priority = this.cars.find(car => car.id === this.junctionPriorityId);
+    if (!priority) return c.axis !== this.junctionAxis || this.time >= this.junctionUntil;
+    if (c === priority) return false;
+    // Let the leader clear first; holding a car ahead of the demonstrator deadlocks the queue.
+    if (c.axis === priority.axis && c.direction === priority.direction
+      && (c[c.axis] - priority[c.axis]) * c.direction > 0) return false;
+    return true;
+  }
   updateJunction() {
-    const inside = this.cars.filter(c => boxesOverlap(vehicleBounds(c), JUNCTION));
+    // Reserve new entries while the demonstration traverses the junction. Vehicles
+    // already inside still move and all participants retain collision protection.
+    const priority = this.cars.find(c => c.scenario === 'sharpTurn' && c.turnPath && c.scenarioPhase !== 'leaving')
+      || this.cars.find(c => c.scenario === 'ghostProbe' && c.x > 14 && c.direction === -1);
+    this.junctionPriorityId = priority?.id || null;
+    if (priority) { this.junctionAxis = priority.axis; this.junctionUntil = this.time + 8; return; }
+    const inside = this.cars.filter(c => !c.parked && boxesOverlap(vehicleBounds(c), JUNCTION));
     if (inside.length) { this.junctionAxis = inside[0].axis; return; }
-    const approaching = this.cars.filter(c => { const gap = this.junctionGap(c); return gap >= 0 && gap < 14 + c.speed * c.speed / 10; });
+    const approaching = this.cars.filter(c => { if (c.parked) return false; const gap = this.junctionGap(c); return gap >= 0 && gap < 14 + c.speed * c.speed / 10; });
     if (this.time < this.junctionUntil && approaching.some(c => c.axis === this.junctionAxis)) return;
     const waiting = approaching.filter(c => c.axis !== this.junctionAxis);
     const next = (waiting.length ? waiting : approaching).sort((a, b) => this.junctionGap(a) / Math.max(a.speed, 1) - this.junctionGap(b) / Math.max(b.speed, 1))[0];
@@ -348,7 +381,7 @@ export class Simulation {
       return { fraction, blocker };
     };
     const { fraction, blocker } = move(dx, dz);
-    if (fraction < 1 && Math.hypot(dx, dz) > 1e-6) {
+    if (fraction < 1 && Math.hypot(dx, dz) > 1e-6 && p.scenario !== 'ghostProbe') {
       // Walk around a stopped body; never push either participant through it.
       const sidestep = p.body.maxSpeed * 0.65 * dt;
       if (blocker?.kind) {
@@ -365,7 +398,8 @@ export class Simulation {
     this.time += dt;
     for (const [key, spec] of Object.entries(SPECIAL_SCENARIOS)) {
       if (key !== 'blindSpot' && this.config.scenarios[key] && this.time >= this.scenarioSchedule[key]) {
-        const actor = this.injectScenario(key);
+        const active = this.cars.some(c => c.scenario === key) || this.people.some(p => p.scenario === key);
+        const actor = active ? null : this.injectScenario(key);
         this.scenarioSchedule[key] = this.time + (actor ? spec.repeat : 2);
       }
     }
@@ -375,8 +409,20 @@ export class Simulation {
     }
     for (let i = this.people.length - 1; i >= 0; i--) {
       const p = this.people[i]; const prevX = p.x, prevZ = p.z;
-      p.body.update(dt);
-      this.movePerson(p, p.body.position.x - prevX, p.body.position.z - prevZ, dt);
+      if (p.scenario === 'ghostProbe') {
+        const target = p.route[p.ghostLeg], dx = target[0] - p.x, dz = target[1] - p.z;
+        const distance = Math.hypot(dx, dz), step = Math.min(distance, (p.ghostLeg === 1 ? 1.8 : 2.4) * dt);
+        this.movePerson(p, dx / (distance || 1) * step, dz / (distance || 1) * step, dt);
+        if (p.ghostLeg === 1 && Math.hypot(p.x - target[0], p.z - target[1]) < 0.02) {
+          p.ghostLeg = 2; p.scenarioPhase = 'crossing';
+          this.addEvent('test', `鬼探头：行人突然${p.turnDirection === 'left' ? '左' : '右'}转`, '行人先沿人行道直行，再突然转向进入来车车道', 'E02');
+          const car = this.cars.find(c => c.id === p.approachingCarId);
+          if (car) car.scenarioPhase = 'crossing';
+        }
+      } else {
+        p.body.update(dt);
+        this.movePerson(p, p.body.position.x - prevX, p.body.position.z - prevZ, dt);
+      }
       p.body.position.set(p.x, 0, p.z);
       p.vx = (p.x - prevX) / dt; p.vz = (p.z - prevZ) / dt;
       p.body.velocity.set(p.vx, 0, p.vz);
@@ -384,22 +430,19 @@ export class Simulation {
       p.phase += Math.hypot(p.vx, p.vz) * dt * 6;
       if (Math.hypot(p.x - p.end[0], p.z - p.end[1]) < 1.2) this.people.splice(i, 1);
     }
+    const completedCars = new Set();
     for (const c of this.cars) {
-      let desired = this.config.speed / 3.6 * c.factor * (c.kind === 'bus' ? 0.78 : c.kind === 'bike' ? 0.8 : 1);
-      if (c.turnRoute?.length) {
-        let target = c.turnRoute[c.turnSegment];
-        while (target && Math.hypot(target[0] - c.x, target[1] - c.z) < 0.22 && c.turnSegment < c.turnRoute.length - 1) target = c.turnRoute[++c.turnSegment];
-        if (!target || (c.turnSegment === c.turnRoute.length - 1 && Math.hypot(target[0] - c.x, target[1] - c.z) < 0.22)) {
-          c.turnRoute = null; c.axis = 'z'; c.direction = 1; c.travelX = 0; c.travelZ = 1; c.angle = 0;
-        } else {
-          const tx = target[0] - c.x, tz = target[1] - c.z, length = Math.hypot(tx, tz) || 1;
-          c.travelX = tx / length; c.travelZ = tz / length;
-          c.axis = Math.abs(tx) >= Math.abs(tz) ? 'x' : 'z';
-          c.direction = c.axis === 'x' ? Math.sign(tx) : Math.sign(tz);
-          c.angle = Math.atan2(c.travelX, c.travelZ);
-        }
+      if (c.parked && this.time < c.parkedUntil) {
+        c.speed = c.vx = c.vz = 0; c.brake = true; c.stopReason = '临时停靠 · 视线遮挡'; continue;
       }
-      const box = vehicleBounds(c), half = c.axis === 'x' ? box.hx : box.hz, sideHalf = c.axis === 'x' ? box.hz : box.hx;
+      c.parked = false;
+      let desired = this.config.speed / 3.6 * c.factor * (c.kind === 'bus' ? 0.78 : c.kind === 'bike' ? 0.8 : 1);
+      if (c.turnPath) {
+        const pose = sharpTurnPose(c.turnDistance);
+        if (pose.phase === 'turning' || SHARP_TURN.cornerX - c.x < 4 && pose.phase === 'approach') desired = Math.min(desired, 5.5);
+      }
+      let box = vehicleBounds(c);
+      const half = c.axis === 'x' ? box.hx : box.hz, sideHalf = c.axis === 'x' ? box.hz : box.hx;
       c.brake = false; c.safetyStop = false; c.stopReason = '';
       c.yielding = false; c.yieldingFor = null; c.yieldPoint = null;
       if (!c.reckless) {
@@ -417,8 +460,17 @@ export class Simulation {
           c.yieldPoint = c.axis === 'x' ? { x: near.x, z: c.z } : { x: c.x, z: near.z };
         }
       }
+      const turningPerson = c.scenario === 'ghostProbe' && this.people.find(p => p.approachingCarId === c.id && p.scenarioPhase === 'crossing');
+      if (turningPerson && collisionTime(turningPerson, c, collisionRadius(c), 3) < 2) c.ghostYieldFor = turningPerson.id;
+      const crossedLane = turningPerson && (turningPerson.turnDirection === 'right'
+        ? turningPerson.z > c.z + sideHalf + personRadius(turningPerson) + 0.6
+        : turningPerson.z < c.z - sideHalf - personRadius(turningPerson) - 0.6);
+      if (c.ghostYieldFor && turningPerson && !crossedLane) {
+        desired = 0; c.brake = true; c.stopReason = '避让突然变向行人';
+        c.yielding = true; c.yieldingFor = turningPerson.id; c.yieldPoint = { x: turningPerson.x, z: c.z };
+      } else c.ghostYieldFor = null;
       const junctionGap = this.junctionGap(c);
-      if (junctionGap >= 0 && (c.axis !== this.junctionAxis || this.time >= this.junctionUntil)) {
+      if (junctionGap >= 0 && this.mustYieldJunction(c)) {
         desired = Math.min(desired, Math.sqrt(10 * Math.max(0, junctionGap - 0.5)));
         if (desired < c.speed || junctionGap < 1) { c.brake = true; c.stopReason ||= '路口让行'; }
       }
@@ -433,8 +485,14 @@ export class Simulation {
       }
       c.speed += Math.max(-5 * dt, Math.min(2.1 * dt, desired - c.speed));
       let fraction = 1, blocker = null;
-      const dx = c.turnRoute ? c.speed * c.travelX * dt : c.axis === 'x' ? c.speed * c.direction * dt : 0;
-      const dz = c.turnRoute ? c.speed * c.travelZ * dt : c.axis === 'z' ? c.speed * c.direction * dt : 0;
+      const nextTurnDistance = c.turnDistance + c.speed * dt;
+      const nextPose = c.turnPath ? sharpTurnPose(nextTurnDistance) : null;
+      const dx = nextPose ? nextPose.x - c.x : c.axis === 'x' ? c.speed * c.direction * dt : 0;
+      const dz = nextPose ? nextPose.z - c.z : c.axis === 'z' ? c.speed * c.direction * dt : 0;
+      if (nextPose) {
+        const nextBox = vehicleBounds({ ...c, ...nextPose });
+        box = { ...box, hx: Math.max(box.hx, nextBox.hx), hz: Math.max(box.hz, nextBox.hz) };
+      }
       for (const p of this.people) {
         const r = personRadius(p) + GAP;
         const t = sweepBox(c, dx, dz, { x: p.x, z: p.z, hx: box.hx + r, hz: box.hz + r });
@@ -446,10 +504,18 @@ export class Simulation {
         const t = sweepBox(c, dx, dz, { ...b, hx: b.hx + box.hx + GAP, hz: b.hz + box.hz + GAP });
         if (t < fraction) { fraction = t; blocker = other; }
       }
-      if (junctionGap >= 0 && (c.axis !== this.junctionAxis || this.time >= this.junctionUntil) && c.speed * dt > Math.max(0, junctionGap - 0.3)) {
+      if (junctionGap >= 0 && this.mustYieldJunction(c) && c.speed * dt > Math.max(0, junctionGap - 0.3)) {
         fraction = Math.min(fraction, Math.max(0, junctionGap - 0.3) / Math.max(c.speed * dt, 1e-12));
       }
-      c.x += dx * fraction; c.z += dz * fraction;
+      if (nextPose) {
+        c.turnDistance += c.speed * dt * fraction;
+        const pose = sharpTurnPose(c.turnDistance);
+        c.x = pose.x; c.z = pose.z; c.angle = pose.angle;
+        c.axis = Math.abs(Math.sin(c.angle)) >= Math.abs(Math.cos(c.angle)) ? 'x' : 'z'; c.direction = 1;
+        if (pose.phase === 'turning' && c.scenarioPhase === 'approach') this.addEvent('test', '急转弯：路口突然右转', '直行后以 2.4m 半径短促转向 90°，注意交叉来车', 'E02');
+        c.scenarioPhase = pose.phase;
+        if (c.z > SHARP_TURN.exitZ) { c.turnPath = false; c.scenarioPhase = 'leaving'; }
+      } else { c.x += dx * fraction; c.z += dz * fraction; }
       if (fraction < 1) {
         c.speed = 0; c.brake = true;
         c.safetyStop = !!blocker && !blocker.kind;
@@ -460,10 +526,13 @@ export class Simulation {
           c.yieldPoint = { x: blocker.x, z: blocker.z };
         }
       }
-      c.vx = c.turnRoute ? c.speed * c.travelX : c.axis === 'x' ? c.speed * c.direction : 0;
-      c.vz = c.turnRoute ? c.speed * c.travelZ : c.axis === 'z' ? c.speed * c.direction : 0;
+      if (c.ghostYieldFor && c.speed < 0.15) {
+        c.safetyStop = true; c.blockedBy = c.ghostYieldFor; c.safetyUntil = this.time + 1;
+      }
+      c.vx = c.speed * Math.sin(c.angle); c.vz = c.speed * Math.cos(c.angle);
       const boundary = (c.axis === 'x' ? 53 : 41.5) + half;
       if (c[c.axis] * c.direction > boundary) {
+        if (c.scenario && c.scenario !== 'manual') { completedCars.add(c); continue; }
         const candidate = { ...c, [c.axis]: -boundary * c.direction };
         if (this.carSpace(candidate, c)) Object.assign(c, candidate);
         else {
@@ -472,6 +541,7 @@ export class Simulation {
         }
       }
     }
+    this.cars = this.cars.filter(c => !completedCars.has(c));
     for (const d of this.devices) this.assess(d, dt);
     if (!this.lastHistory || this.time - this.lastHistory > 1) {
       this.lastHistory = this.time;
@@ -491,7 +561,7 @@ export class Simulation {
     }
     const inside = a => Math.hypot(a.x - d.x, a.z - d.z) < d.radius + (a.kind ? 5 : 0);
     const people = this.people.filter(inside);
-    const candidates = this.cars.filter(inside);
+    const candidates = this.cars.filter(c => !c.parked && inside(c));
     const visibleRange = d.id === 'E03' && this.config.scenarios.blindSpot
       ? Math.max(4.5, 15 - this.config.obstruction * 0.11) : d.radius + 5;
     const cars = candidates.filter(c => Math.hypot(c.x - d.x, c.z - d.z) < visibleRange);
@@ -551,8 +621,8 @@ export class Simulation {
   snapshot() {
     return {
       time: this.time, config: this.config,
-      people: this.people.map(({ id, x, z, vx, vz, angle, color, height, umbrella, phase, backpack, injected, scenario }) => ({ id, x, z, vx, vz, angle, color, height, umbrella, phase, backpack, injected, scenario })),
-      cars: this.cars.map(({ id, kind, x, z, vx, vz, angle, speed, color, brake, reckless, injected, scenario, stopReason, safetyStop, yielding, yieldingFor, yieldPoint }) => ({ id, kind, x, z, vx, vz, angle, speed, color, brake, reckless, injected, scenario, stopReason, safetyStop, yielding, yieldingFor, yieldPoint })),
+      people: this.people.map(({ id, x, z, vx, vz, angle, color, height, umbrella, phase, backpack, injected, scenario, scenarioPhase, turnDirection }) => ({ id, x, z, vx, vz, angle, color, height, umbrella, phase, backpack, injected, scenario, scenarioPhase, turnDirection })),
+      cars: this.cars.map(({ id, kind, x, z, vx, vz, angle, speed, color, brake, reckless, injected, scenario, stopReason, safetyStop, yielding, yieldingFor, yieldPoint, scenarioPhase, parked, role }) => ({ id, kind, x, z, vx, vz, angle, speed, color, brake, reckless, injected, scenario, stopReason, safetyStop, yielding, yieldingFor, yieldPoint, scenarioPhase, parked, role })),
       devices: this.devices.map(d => ({ ...d, currentPeople: undefined, currentCars: undefined, previous: undefined })),
       events: this.events.slice(0, 80), history: this.history,
     };

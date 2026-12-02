@@ -117,6 +117,15 @@ function App() {
     }
     catch (error) { notice(error.message, true); }
   }
+  async function demonstrate(key, direction = null) {
+    const result = await act('scenario', { key, direction });
+    if (!result) return;
+    await act('config', { patch: { paused: false, timeScale: 0.5 } });
+    const focus = key === 'highSpeedMotorcycle' ? 'E03' : 'turnDemo';
+    setSelected(key === 'highSpeedMotorcycle' ? 'E03' : 'E02'); setView(focus); sceneRef.current?.setView(focus);
+    if (window.matchMedia('(max-width: 760px)').matches) document.querySelector('.viewport')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    notice('已开始 0.5× 演示，并聚焦路口；橙色轨迹显示转向过程');
+  }
   const config = state?.config || {};
   const devices = state?.devices || [];
   const device = devices.find(d => d.id === selected);
@@ -155,10 +164,11 @@ function App() {
             </Section>
             <Section title="特殊交通事件">
               <Toggle label="高速摩托 35-45 km/h" icon={Zap} checked={config.scenarios?.highSpeedMotorcycle ?? false} onChange={v => configChange({ scenarios: { highSpeedMotorcycle: v } })} />
-              <Toggle label="鬼探头 · 遮挡后横穿" icon={Eye} checked={config.scenarios?.ghostProbe ?? false} onChange={v => configChange({ scenarios: { ghostProbe: v } })} />
+              <Toggle label="鬼探头 · 行人突然变向" icon={Eye} checked={config.scenarios?.ghostProbe ?? false} onChange={v => configChange({ scenarios: { ghostProbe: v } })} />
               <Toggle label="车辆急转弯" icon={Route} checked={config.scenarios?.sharpTurn ?? false} onChange={v => configChange({ scenarios: { sharpTurn: v } })} />
               <Toggle label="转角视野盲区" icon={Focus} checked={config.scenarios?.blindSpot ?? false} onChange={v => configChange({ scenarios: { blindSpot: v } })} />
-              <span className="meta-line">开启后按仿真间隔重复出现，可单项停用。车辆减速礼让，预测接近触发 TTC 声光提醒；盲区模式缩短 E03 可见距离。</span>
+              <div className="scenario-demos">{[{ key: 'highSpeedMotorcycle', name: '摩托车', detail: '独立摩托模型 · 高速接近' }, { key: 'sharpTurn', name: '急转弯', detail: '直行进入十字路口后突然右转 90°' }, { key: 'ghostProbe', name: '鬼探头', detail: '行人先直行，再突然左转或右转进入车道' }].map(item => <div className="scenario-demo" key={item.key}><span><b>{item.name}</b><small>{item.detail}</small></span>{item.key === 'ghostProbe' ? <div className="scenario-demo-actions">{['left', 'right'].map(direction => <button key={direction} className="btn" onClick={() => demonstrate(item.key, direction)} aria-label={`立即演示鬼探头${direction === 'left' ? '左转' : '右转'}`}><Play size={12} />{direction === 'left' ? '左转' : '右转'}</button>)}</div> : <button className="btn" onClick={() => demonstrate(item.key)} aria-label={`立即演示${item.name}`}><Play size={12} />演示</button>}</div>)}</div>
+              <span className="meta-line">开关控制周期出现；演示按钮以 0.5× 播放并聚焦路口。鬼探头为行人直行途中突然变向，左右转可分别体验。急转弯车辆优先进入路口；遇到实体障碍仍会停车。橙色轨迹保留转向前后的路线。</span>
             </Section>
             <Section title="天气与环境" extra={<Sun size={15} />}>
               <Slider id="rain" label="降雨强度" value={config.rain || 0} unit="%" onChange={v => configChange({ rain: v })} />

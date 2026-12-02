@@ -3,6 +3,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { Line2 } from 'three/addons/lines/Line2.js';
 import { LineGeometry } from 'three/addons/lines/LineGeometry.js';
 import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
+import { motorcycleModel } from './motorcycle.js';
 import { VEHICLE_SIZE } from '../shared/geometry.js';
 
 const palette = ['#245b75', '#e6b34d', '#da746c', '#4b8b79', '#c6cbd1', '#785e86', '#31434a', '#e4e9e1'];
@@ -75,20 +76,18 @@ function personModel(data) {
   return group;
 }
 function carModel(data) {
+  if (data.kind === 'motorcycle') return motorcycleModel();
   const g = new THREE.Group();
   g.userData.wheels = [];
-  if (data.kind === 'bike' || data.kind === 'motorcycle') {
-    const motorcycle = data.kind === 'motorcycle';
+  if (data.kind === 'bike') {
     const rubber = mat('#2b3334'); const rims = new THREE.TorusGeometry(0.3, 0.045, 5, 16);
-    const axle = motorcycle ? 0.78 : 0.62;
-    for (const z of [-axle, axle]) { const wheel = new THREE.Mesh(rims, rubber); wheel.rotation.y = Math.PI / 2; wheel.position.set(0, 0.35, z); g.add(wheel); g.userData.wheels.push({ mesh: wheel, axis: 'z', radius: 0.3 }); }
-    box(g, motorcycle ? 0.5 : 0.14, motorcycle ? 0.56 : 0.2, motorcycle ? 1.16 : 1.03, 0, motorcycle ? 0.83 : 0.61, 0, motorcycle ? '#4b647b' : '#3e827a');
+    for (const z of [-0.62, 0.62]) { const wheel = new THREE.Mesh(rims, rubber); wheel.rotation.y = Math.PI / 2; wheel.position.set(0, 0.35, z); g.add(wheel); g.userData.wheels.push({ mesh: wheel, axis: 'z', radius: 0.3 }); }
+    box(g, 0.14, 0.2, 1.03, 0, 0.61, 0, '#3e827a');
     box(g, 0.48, 0.07, 0.12, 0, 1.05, 0.55, '#3d4546');
-    box(g, 0.11, 0.55, 0.12, 0, 0.8, 0.54, '#3b4244'); box(g, motorcycle ? 0.48 : 0.3, motorcycle ? 0.23 : 0.12, motorcycle ? 0.46 : 0.3, 0, 0.84, -0.18, '#2c3438');
-    const rider = personModel({ color: data.color, height: motorcycle ? 1 : 0.9, backpack: false, umbrella: false }); rider.position.y = 0.25;
+    box(g, 0.11, 0.55, 0.12, 0, 0.8, 0.54, '#3b4244'); box(g, 0.3, 0.12, 0.3, 0, 0.84, -0.18, '#2c3438');
+    const rider = personModel({ color: data.color, height: 0.9, backpack: false, umbrella: false }); rider.position.y = 0.25;
     rider.userData.leftLeg.rotation.x = -0.65; rider.userData.rightLeg.rotation.x = -0.65; g.add(rider);
-    if (motorcycle) sphere(g, 0.19, 0, 1.77, -0.2, '#e9c354', [0.9, 0.8, 1]);
-    else box(g, 0.48, 0.4, 0.45, 0, 1.06, -0.7, '#e4b73c');
+    box(g, 0.48, 0.4, 0.45, 0, 1.06, -0.7, '#e4b73c');
   } else {
     const bus = data.kind === 'bus'; const { length, width } = VEHICLE_SIZE[data.kind] || VEHICLE_SIZE.car;
     const color = bus ? '#71a99b' : paint[data.color % paint.length];
@@ -117,6 +116,29 @@ function carModel(data) {
   return g;
 }
 
+function scenarioAnnotation(mesh, entity) {
+  if (!entity.scenario || entity.scenario === 'manual') return;
+  let text, color = '#9b681d';
+  if (entity.scenario === 'highSpeedMotorcycle') text = '高速摩托';
+  else if (entity.scenario === 'sharpTurn') {
+    text = { approach: '直行接近', turning: '急转弯 · 右转 90°', leaving: '右转完成' }[entity.scenarioPhase];
+    if (entity.scenarioPhase === 'turning') color = '#c34b37';
+  } else if (!entity.kind) {
+    text = entity.scenarioPhase === 'approach' ? '行人直行中' : `鬼探头 · 突然${entity.turnDirection === 'left' ? '左' : '右'}转`;
+    if (entity.scenarioPhase !== 'approach') color = '#c34b37';
+  } else text = entity.safetyStop ? '来车已保护停车' : '直行来车';
+  if (!text) return;
+  if (!mesh.userData.scenarioLabel) {
+    const label = sprite(text, color); label.scale.set(6, 1.4, 1);
+    label.position.y = entity.kind === 'bus' ? 3.4 : entity.kind ? 2.4 : 4.6; mesh.add(label); mesh.userData.scenarioLabel = label;
+  }
+  if (mesh.userData.scenarioText !== text) {
+    const label = mesh.userData.scenarioLabel;
+    label.material.map.dispose(); label.material.map = textTexture(text, '#ffffff', color, 96);
+    mesh.userData.scenarioText = text;
+  }
+}
+
 function releaseEntity(group) {
   const shared = new Set(Object.values(geo));
   const released = new Set();
@@ -126,6 +148,8 @@ function releaseEntity(group) {
     }
   });
   group.userData.brakeMat?.dispose();
+  group.userData.scenarioLabel?.material.map.dispose();
+  group.userData.scenarioLabel?.material.dispose();
 }
 
 export class CampusScene {
@@ -262,7 +286,7 @@ export class CampusScene {
     this.world.add(g, roi, ring); this.devices.set(data.id, { group: g, led, lamp, lampMat, roi, ring, message, prediction, futurePaths, dangerRing, label, lastLevel: null, lastOnline: null });
   }
   setView(view) {
-    const views = { overview: [[55, 51, 70], [0, 0, -1]], street: [[-27, 8, 30], [-8, 2, -3]], top: [[0, 100, 0.2], [0, 0, 0]],
+    const views = { turnDemo: [[34, 18, 25], [18, 0, 3.8]], overview: [[55, 51, 70], [0, 0, -1]], street: [[-27, 8, 30], [-8, 2, -3]], top: [[0, 100, 0.2], [0, 0, 0]],
       E01: [[6, 20, 26], [-10, 0, 1]], E02: [[45, 24, 31], [21, 0, 4]], E03: [[42, 20, 38], [23, 0, 18]] };
     const entry = views[view] || views.overview;
     this.targetPosition = new THREE.Vector3(...entry[0]); this.targetLook = new THREE.Vector3(...entry[1]);
@@ -274,6 +298,7 @@ export class CampusScene {
       let mesh = this.personMeshes.get(p.id);
       if (!mesh) { mesh = personModel(p); mesh.position.set(p.x, 0.15, p.z); this.scene.add(mesh); this.personMeshes.set(p.id, mesh); }
       mesh.userData.target = p; mesh.userData.umbrella.visible = p.umbrella;
+      scenarioAnnotation(mesh, p);
     }
     const cars = new Set(state.cars.map(c => c.id));
     for (const [id, mesh] of this.carMeshes) if (!cars.has(id)) { this.scene.remove(mesh); releaseEntity(mesh); this.carMeshes.delete(id); }
@@ -281,6 +306,7 @@ export class CampusScene {
       let mesh = this.carMeshes.get(c.id);
       if (!mesh) { mesh = carModel(c); mesh.position.set(c.x, 0.08, c.z); this.scene.add(mesh); this.carMeshes.set(c.id, mesh); }
       mesh.userData.target = c;
+      scenarioAnnotation(mesh, c);
       if (mesh.userData.brakeMat) mesh.userData.brakeMat.emissiveIntensity = c.brake ? 2 : 0.1;
     }
     for (const d of state.devices) {
@@ -328,7 +354,7 @@ export class CampusScene {
   updateTrails(state) {
     const active = new Set();
     const riskEntities = new Set(state.devices.filter(d => d.level > 0 && d.lastPair).flatMap(d => d.lastPair.split('/')));
-    const shownPeople = state.people.filter((p, i) => i < 35 || riskEntities.has(p.id));
+    const shownPeople = state.people.filter((p, i) => i < 35 || p.scenario || riskEntities.has(p.id));
     for (const entity of [...shownPeople, ...state.cars]) {
       active.add(entity.id); let trail = this.trails.get(entity.id);
       if (!trail) {
@@ -339,13 +365,23 @@ export class CampusScene {
         line.renderOrder = 2; this.scene.add(line); trail = { points: [], line, vehicle }; this.trails.set(entity.id, trail);
       }
       if (trail.points.length && Math.hypot(entity.x - trail.points.at(-1).x, entity.z - trail.points.at(-1).z) > 15) trail.points = [];
-      trail.points.push(new THREE.Vector3(entity.x, 0.24, entity.z)); trail.points = trail.points.slice(-24);
+      const last = trail.points.at(-1);
+      if (!last || Math.hypot(last.x - entity.x, last.z - entity.z) > 0.07) trail.points.push(new THREE.Vector3(entity.x, 0.24, entity.z));
+      trail.points = trail.points.slice(entity.scenario ? -100 : -24);
       const highlighted = riskEntities.has(entity.id);
-      trail.line.material.color.set(highlighted ? '#ff594b' : trail.vehicle ? '#ffc857' : '#168ada');
-      trail.line.material.linewidth = highlighted ? 5 : trail.vehicle ? 3 : 2;
+      trail.line.material.color.set(highlighted ? '#ff594b' : entity.scenario ? '#ed7b20' : trail.vehicle ? '#ffc857' : '#168ada');
+      trail.line.material.linewidth = highlighted || entity.scenario ? 5 : trail.vehicle ? 3 : 2;
       trail.line.material.opacity = highlighted ? 1 : trail.vehicle ? 0.82 : 0.65;
       trail.line.visible = state.config.trajectories && trail.points.length > 1;
-      if (trail.points.length > 1) trail.line.geometry.setPositions(trail.points.flatMap(p => [p.x, p.y, p.z]));
+      if (trail.points.length > 1) {
+        // Three.js caches the first instanced buffer capacity. Keep it fixed so
+        // a trail that starts with one segment can later draw its whole turn.
+        const capacity = entity.scenario ? 100 : 24;
+        const positions = Array.from({ length: capacity }, (_, i) => trail.points[Math.min(i, trail.points.length - 1)])
+          .flatMap(p => [p.x, p.y, p.z]);
+        trail.line.geometry.setPositions(positions);
+        trail.line.geometry.instanceCount = trail.points.length - 1;
+      }
     }
     for (const [id, t] of this.trails) if (!active.has(id)) { this.scene.remove(t.line); t.line.geometry.dispose(); t.line.material.dispose(); this.trails.delete(id); }
   }
@@ -369,9 +405,10 @@ export class CampusScene {
       const p = mesh.userData.target; if (!p) continue;
       if (Math.hypot(mesh.position.x - p.x, mesh.position.z - p.z) > 20) mesh.position.set(p.x, 0.08, p.z);
       else { mesh.position.x = THREE.MathUtils.lerp(mesh.position.x, p.x, blend); mesh.position.z = THREE.MathUtils.lerp(mesh.position.z, p.z, blend); }
-      mesh.rotation.y = p.angle;
+      mesh.rotation.y += Math.atan2(Math.sin(p.angle - mesh.rotation.y), Math.cos(p.angle - mesh.rotation.y)) * blend;
       if (!this.state?.config.paused) for (const wheel of mesh.userData.wheels) {
-        if (wheel.axis === 'y') wheel.mesh.rotateY(p.speed * dt / wheel.radius);
+        if (wheel.axis === 'x') wheel.mesh.rotateX(p.speed * dt / wheel.radius);
+        else if (wheel.axis === 'y') wheel.mesh.rotateY(p.speed * dt / wheel.radius);
         else wheel.mesh.rotateZ(p.speed * dt / wheel.radius);
       }
     }
